@@ -2,18 +2,30 @@ import entries from '../data/cetReadyPapers.json'
 import { CET_PAPER_SOURCES } from '../data/cetPaperSources'
 import type { CetPaperAsset, CetPaperOption, CetReadyPaper, CetReadyPaperEntry, CetReadyQuestion } from '../types/cetReadyPaper'
 
-export const CET_READY_PAPERS: readonly CetReadyPaperEntry[] = entries
+export const CET_READY_PAPERS: readonly CetReadyPaperEntry[] = entries as CetReadyPaperEntry[]
 export const CET_PAPER_JSON_CACHE = 'wq-cet-papers-v1'
 export const CET_PAPER_AUDIO_CACHE = 'wq-cet-recordings-v1'
 const record = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v))
 const prose = (v: unknown): v is string => typeof v === 'string' && v.length < 100_000
-const path = (v: unknown): v is string => typeof v === 'string' && /^exams\/cet[46]-\d{6}-1\/(paper\.json|paper\.pdf|answers\.pdf|listening\.mp3)$/.test(v)
+const path = (v: unknown): v is string => typeof v === 'string' && /^exams\/cet[46]-\d{6}-[123]\/(paper\.json|paper\.pdf|answers\.pdf|listening\.mp3)$/.test(v)
 const options = (v: unknown): v is CetPaperOption[] => Array.isArray(v) && v.length > 0 && v.length <= 26 &&
   v.every((o) => record(o) && typeof o.key === 'string' && /^[A-Z]$/.test(o.key) && prose(o.text) && Boolean(o.text.trim())) && new Set(v.map((o) => o.key)).size === v.length
 const question = (v: unknown): v is CetReadyQuestion => record(v) && Number.isInteger(v.number) && prose(v.prompt) && options(v.options) &&
   v.options.some((o) => o.key === v.answer) && (v.explanation === undefined || prose(v.explanation))
 const asset = (v: unknown): v is CetPaperAsset => record(v) && path(v.path) && Number.isSafeInteger(v.bytes) && Number(v.bytes) > 0 &&
-  typeof v.sha256 === 'string' && /^[a-f0-9]{64}$/.test(v.sha256) && typeof v.sourceUrl === 'string' && v.sourceUrl.startsWith('https://eol.nju.edu.cn/')
+  (v.bundled === undefined || typeof v.bundled === 'boolean') &&
+  (v.bundled === false ? (v.sha256 === undefined || v.sha256 === '' || (typeof v.sha256 === 'string' && /^[a-f0-9]{64}$/.test(v.sha256))) : (typeof v.sha256 === 'string' && /^[a-f0-9]{64}$/.test(v.sha256))) &&
+  typeof v.sourceUrl === 'string' && v.sourceUrl.startsWith('https://eol.nju.edu.cn/')
+
+export function cetPaperSetNo(sourceIdOrMeta: string | { setNo?: number; id?: string; sourceId?: string }): 1 | 2 | 3 {
+  if (typeof sourceIdOrMeta !== 'string') {
+    if (sourceIdOrMeta.setNo === 2 || sourceIdOrMeta.setNo === 3) return sourceIdOrMeta.setNo
+    const id = sourceIdOrMeta.sourceId ?? sourceIdOrMeta.id ?? ''
+    return cetPaperSetNo(id)
+  }
+  const m = sourceIdOrMeta.match(/set([123])/i)
+  return m?.[1] === '2' ? 2 : m?.[1] === '3' ? 3 : 1
+}
 
 export function readyPaperQuestions(paper: CetReadyPaper): CetReadyQuestion[] {
   return [...paper.listening.flatMap((g) => g.questions), ...paper.banked.questions, ...paper.matching.questions, ...paper.careful.flatMap((p) => p.questions)]
@@ -22,7 +34,9 @@ export function readyPaperQuestions(paper: CetReadyPaper): CetReadyQuestion[] {
 /** Reject incomplete/mixed editions before opening a study or assigning its key. */
 export function isCetReadyPaper(v: unknown, sourceId: string): v is CetReadyPaper {
   const source = CET_PAPER_SOURCES.find((s) => s.id === sourceId)
+  const expectedSet = source ? cetPaperSetNo(source) : 1
   if (!source || !record(v) || v.schema !== 1 || v.sourceId !== sourceId || v.level !== source.level || v.year !== source.year || v.month !== source.month ||
+    (v.setNo !== undefined && v.setNo !== expectedSet) ||
     !prose(v.title) || !prose(v.provider) || v.sourceUrl !== source.sourceUrl || !prose(v.checkedAt)) return false
   for (const kind of ['writing', 'translation']) {
     const item = v[kind]
@@ -39,7 +53,7 @@ export function isCetReadyPaper(v: unknown, sourceId: string): v is CetReadyPape
   if (!Array.isArray(v.careful) || v.careful.length !== 2 || !v.careful.every((p) => record(p) && prose(p.title) && prose(p.passage) && p.passage.length > 200 &&
     Array.isArray(p.questions) && p.questions.length === 5 && p.questions.every(question))) return false
   if (!record(v.assets) || !asset(v.assets.paper) || !asset(v.assets.audio) || (v.assets.answers !== undefined && !asset(v.assets.answers))) return false
-  const folder = `exams/${source.level}-${source.year}${String(source.month).padStart(2, '0')}-1/`
+  const folder = `exams/${source.level}-${source.year}${String(source.month).padStart(2, '0')}-${expectedSet}/`
   if (v.assets.paper.path !== `${folder}paper.pdf` || v.assets.audio.path !== `${folder}listening.mp3` ||
     (v.assets.answers && v.assets.answers.path !== `${folder}answers.pdf`)) return false
   const p = v as unknown as CetReadyPaper
@@ -55,6 +69,13 @@ export function isCetReadyPaper(v: unknown, sourceId: string): v is CetReadyPape
 export function cetPaperUrl(resourcePath: string, revision: string): string {
   if (!path(resourcePath) || !/^[a-f0-9]{16,64}$/.test(revision)) throw new Error('真题资源地址无效')
   return `${import.meta.env?.BASE_URL ?? '/'}${resourcePath}?rev=${revision}`
+}
+
+/** Resolve audio playback URL: local bundled file when shipped, verified university stream otherwise. */
+export function cetPaperAudioSrc(paper: CetReadyPaper): string {
+  const audio = paper.assets.audio
+  if (audio.bundled !== false && audio.sha256) return cetPaperUrl(audio.path, audio.sha256)
+  return audio.sourceUrl
 }
 
 async function verifiedPaper(response: Response, entry: CetReadyPaperEntry): Promise<CetReadyPaper> {
@@ -84,6 +105,10 @@ export async function cacheCetPaper(paper: CetReadyPaper, onProgress: (value: nu
   await verifiedPaper(json.clone(), entry)
   await (await caches.open(CET_PAPER_JSON_CACHE)).put(jsonUrl, json)
   const audio = paper.assets.audio
+  if (audio.bundled === false || !audio.sha256) {
+    onProgress(100)
+    return
+  }
   const url = cetPaperUrl(audio.path, audio.sha256)
   const response = await fetch(url, { signal, headers: { Range: `bytes=0-${audio.bytes - 1}` } })
   if (!response.ok || !response.body) throw new Error('录音未下载完成，请重试')

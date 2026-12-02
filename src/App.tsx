@@ -1,8 +1,9 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
-import { useUi } from './state/ui'
+import { motion, useReducedMotion } from 'motion/react'
+import { parseHashRoute, useUi, type Tab } from './state/ui'
 import { useBattle } from './state/battle'
 import { TodayPage } from './features/TodayPage'
-import { PixelButton } from './ui/Pixel'
+import { Mascot, PixelBar, PixelButton } from './ui/Pixel'
 import { Icon, type IconName } from './ui/icons'
 import { ErrorBoundary } from './ui/ErrorBoundary'
 import { UpdatePrompt } from './ui/UpdatePrompt'
@@ -11,9 +12,8 @@ import { maintainBooksInBackground, prepareLocalApp, refreshLocalProgress } from
 import { ownedThemeList } from './core/shop'
 import { requestPersistentStorage } from './core/storage'
 import { levelProgress, rankFromPower } from './core/game'
+import { daysUntil } from './core/exam'
 import { THEMES, applyTheme, readAppearance, restoreAppearance } from './ui/theme'
-
-type Tab = 'today' | 'words' | 'listening' | 'stats' | 'me'
 
 const TABS: { id: Tab; label: string; icon: IconName }[] = [
   { id: 'today', label: '今日', icon: 'sword' },
@@ -23,7 +23,6 @@ const TABS: { id: Tab; label: string; icon: IconName }[] = [
   { id: 'me', label: '我的', icon: 'medal' },
 ]
 
-// 重试时创建新的 lazy 包装，失败的分片请求才会真正重新发起。
 function lazyPages() {
   return {
     WordsPage: lazy(() => import('./features/WordsPage').then((m) => ({ default: m.WordsPage }))),
@@ -43,14 +42,16 @@ const safeArea = {
 
 export default function App() {
   const tab = useUi((s) => s.tab)
+  const view = useUi((s) => s.view)
   const setTab = useUi((s) => s.setTab)
+  const setView = useUi((s) => s.setView)
+  const openCetPrep = useUi((s) => s.openCetPrep)
   const profile = useUi((s) => s.profile)
   const setProfile = useUi((s) => s.setProfile)
   const pushToast = useUi((s) => s.pushToast)
   const battle = useBattle()
-  const [view, setView] = useState<'main' | 'settings'>('main')
-  // 主题以 profile 为准：设置页改了主题，顶栏按钮要立刻跟着变。
-  // localStorage 只作为首次渲染前的兜底。
+  const reduceMotion = useReducedMotion()
+
   const theme = profile?.theme ?? readAppearance('wq:theme') ?? 'night'
   const [booting, setBooting] = useState(true)
   const [bootError, setBootError] = useState<Error | null>(null)
@@ -61,11 +62,32 @@ export default function App() {
   const { WordsPage, ListeningPage, StatsPage, MePage, SettingsPage, Battle } = useMemo(lazyPages, [pageAttempt])
   const retryPage = () => setPageAttempt((attempt) => attempt + 1)
 
-  // 浏览器历史/多标签可区分页面；必须放在所有 early return 之前（Hook 规则）
   const pageTitle = view === 'settings' ? '设置' : (TABS.find((t) => t.id === tab)?.label ?? '')
+
   useEffect(() => {
     document.title = pageTitle ? `${pageTitle} · 单词勇者 WordQuest` : '单词勇者 WordQuest'
   }, [pageTitle])
+
+  // 同步浏览器 Hash 路由，支持前进/后退与深链接分享（如 #/today/cet-prep、#/listening、#/settings）
+  useEffect(() => {
+    const syncFromHash = () => {
+      const parsed = parseHashRoute(window.location.hash)
+      if (!parsed) return
+      if (parsed.view === 'settings') {
+        setView('settings', false)
+      } else if (parsed.todaySection === 'cet-prep') {
+        useUi.setState({ view: 'main', tab: 'today', todaySection: 'cet-prep' })
+      } else {
+        setTab(parsed.tab, false)
+      }
+    }
+    window.addEventListener('hashchange', syncFromHash)
+    window.addEventListener('popstate', syncFromHash)
+    return () => {
+      window.removeEventListener('hashchange', syncFromHash)
+      window.removeEventListener('popstate', syncFromHash)
+    }
+  }, [setTab, setView])
 
   useEffect(() => {
     let active = true
@@ -105,7 +127,6 @@ export default function App() {
         if (active) pushToast('完整词书暂未下载，可在「单词」页重试')
       })
     }
-    // 给已准备好的首页一次绘制机会，再扫描成就和请求网络。
     const timer = window.setTimeout(() => { refresh(); maintain() }, 100)
     window.addEventListener('online', maintain)
     return () => {
@@ -115,7 +136,6 @@ export default function App() {
     }
   }, [booting, bootError, setProfile, pushToast])
 
-  // 切回标签页：跨天/到期可能已变化，刷新 profile 与今日任务
   useEffect(() => {
     if (booting || bootError) return
     const onVisible = () => {
@@ -133,12 +153,10 @@ export default function App() {
     mainRef.current?.scrollTo({ top: 0, left: 0, behavior: 'auto' })
   }, [tab, view, battle.isOpen, profile?.onboarded])
 
-  // 申请持久存储：默认「尽力而为」模式下，浏览器磁盘紧张时可整库清退学习记录
   useEffect(() => {
     void requestPersistentStorage()
   }, [])
 
-  /** 在已拥有的主题之间循环，顶栏一键换肤 */
   const ownedThemes = useMemo(() => {
     const owned = ownedThemeList(profile)
     return THEMES.filter((t) => owned.includes(t.id))
@@ -146,7 +164,6 @@ export default function App() {
 
   const cycleTheme = () => {
     if (ownedThemes.length <= 1) {
-      // 只有一个主题时循环没有意义，直接把用户带到能解锁的地方
       pushToast('更多主题可在商店用金币解锁')
       setView('settings')
       return
@@ -172,16 +189,16 @@ export default function App() {
 
   if (bootError) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-4 overflow-y-auto p-6 text-center" style={safeArea}>
-        <Icon name="warning" size={32} className="text-fail" />
+      <div className="app-canvas flex min-h-[100dvh] flex-col items-center justify-center gap-4 overflow-y-auto p-6 text-center" style={safeArea}>
+        <Icon name="warning" size={36} className="text-fail" />
         <div className="text-px24 text-gold">学习记录暂时打不开</div>
-        <p className="readable max-w-sm text-px12 text-dim">请检查浏览器是否允许本站保存数据，再重试读取。已有学习记录会保留。</p>
+        <p className="readable max-w-sm text-sm text-dim">请检查浏览器是否允许本站保存数据，再重试读取。已有学习记录会保留。</p>
         <PixelButton variant="primary" onClick={() => {
           setBootError(null)
           setBooting(true)
           setBootAttempt((attempt) => attempt + 1)
         }}>重试读取</PixelButton>
-        <details className="readable max-w-sm text-left text-px12 text-dim">
+        <details className="readable max-w-sm text-left text-xs text-dim">
           <summary className="cursor-pointer">查看错误详情</summary>
           <p className="mt-2 break-words">{bootError.message}</p>
         </details>
@@ -192,10 +209,10 @@ export default function App() {
 
   if (booting) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-3 p-6" style={safeArea} role="status" aria-live="polite">
+      <div className="app-canvas flex min-h-[100dvh] flex-col items-center justify-center gap-3 p-6" style={safeArea} role="status" aria-live="polite">
         <div className="text-px24 text-gold">单词勇者</div>
-        <div className="text-px12 text-dim">正在读取本地学习记录</div>
-        <div className="h-3 w-48 border-2 border-edge" aria-hidden="true">
+        <div className="text-sm text-dim">正在读取本地学习记录</div>
+        <div className="wq-pill h-2 w-48 overflow-hidden bg-panel-2" aria-hidden="true">
           <div className="h-full w-1/3 animate-pulse bg-gold" />
         </div>
         <ToastOverlay />
@@ -203,11 +220,10 @@ export default function App() {
     )
   }
 
-  // 首次先选择备考目标与计划日期，再进入今日学习。
   if (profile && !profile.onboarded) {
     return (
       <>
-        <div className="crt mx-auto h-full w-full max-w-lg overflow-y-auto" style={{ ...safeArea, paddingBottom: 'env(safe-area-inset-bottom)' }}>
+        <div className="app-canvas crt mx-auto min-h-[100dvh] w-full max-w-lg overflow-y-auto" style={{ ...safeArea, paddingBottom: 'env(safe-area-inset-bottom)' }}>
           <ErrorBoundary resetKey="onboarding" onReset={retryPage}>
             <Suspense fallback={<PageSkeleton page="me" />}>
               <MePage onOpenSettings={() => {}} __forceOnboarding __onOnboarded={setProfile} />
@@ -222,10 +238,18 @@ export default function App() {
   if (battle.isOpen) {
     return (
       <>
-        <div className="crt mx-auto h-full w-full max-w-2xl overflow-y-auto" style={{ ...safeArea, paddingBottom: 'env(safe-area-inset-bottom)' }}>
+        <div className="app-canvas crt mx-auto h-[100dvh] w-full max-w-2xl overflow-y-auto" style={{ ...safeArea, paddingBottom: 'env(safe-area-inset-bottom)' }}>
           <ErrorBoundary label="战斗中出了点问题，本局已作答的题目都已保存" onReset={retryPage} onExit={exitBattle} exitLabel="回到今日">
             <Suspense fallback={<PageSkeleton page="battle" />}>
-              <Battle reviews={battle.reviews} news={battle.news} pool={battle.pool} knownWords={battle.knownWords} onExit={exitBattle} />
+              <Battle
+                reviews={battle.reviews}
+                news={battle.news}
+                pool={battle.pool}
+                knownWords={battle.knownWords}
+                mode={battle.mode}
+                title={battle.title}
+                onExit={exitBattle}
+              />
             </Suspense>
           </ErrorBoundary>
         </div>
@@ -237,60 +261,113 @@ export default function App() {
   const currentTheme = THEMES.find((t) => t.id === theme)
   const lp = levelProgress(profile?.xp ?? 0)
   const rank = rankFromPower(profile?.powerPeak ?? 0)
+  const daysLeft = daysUntil(profile?.examDate)
 
   return (
-    <div className="crt flex h-full min-h-0 overflow-hidden bg-ink" style={safeArea}>
+    <div className="app-canvas crt flex h-[100dvh] min-h-0 overflow-hidden" style={safeArea}>
       <a href="#main-content" className="skip-link">跳到主要内容</a>
-      {/* 桌面侧栏：移动端隐藏，避免占用宝贵的横向空间 */}
-      <aside className="hidden min-h-0 w-56 shrink-0 flex-col border-r-2 border-edge bg-panel md:flex">
-        <div className="shrink-0 border-b-2 border-edge px-4 py-4">
-          <div className="text-px24 text-gold">单词勇者</div>
-          <div className="text-px12 text-dim">WordQuest · 四六级词汇与练习</div>
+
+      {/* 桌面侧栏：精炼结构、零重复设置入口、展示统一角色成长名片 */}
+      <aside className="wq-panel-glass hidden min-h-0 w-64 shrink-0 flex-col border-r border-edge md:flex">
+        <div className="shrink-0 px-5 pt-5 pb-4">
+          <div className="flex items-center gap-2.5">
+            <span className="wq-control flex h-9 w-9 items-center justify-center bg-gold text-on-accent shadow-sm">
+              <Icon name="sword" size={20} />
+            </span>
+            <div className="min-w-0">
+              <div className="text-lg font-extrabold tracking-tight text-bright">单词勇者</div>
+              <div className="text-xs font-medium text-dim">WordQuest · 四六级冒险</div>
+            </div>
+          </div>
         </div>
-        <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain p-2" aria-label="主导航">
+
+        {/* 勇者状态胶囊卡（全站桌面唯一展示点，避免首页重复堆砌） */}
+        <div className="mx-3 mb-3 wq-surface p-3">
+          <div className="flex items-center gap-2.5">
+            <Mascot stage={rank.rank.mascotStage} size={42} mood="happy" skin={profile?.mascot.skin} />
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-sm font-bold text-bright">
+                LV.{lp.level} · {rank.rank.name}
+              </div>
+              <div className="mt-1 flex items-center gap-3 text-xs font-semibold tnum">
+                <span className="inline-flex items-center gap-1 text-gold" aria-label={`${profile?.coins ?? 0} 金币`}>
+                  <Icon name="coin" size={14} />{profile?.coins ?? 0}
+                </span>
+                <span className="inline-flex items-center gap-1 text-pass" aria-label={`连续 ${profile?.streak ?? 0} 天`}>
+                  <Icon name="flame" size={14} />{profile?.streak ?? 0} 天
+                </span>
+              </div>
+            </div>
+          </div>
+          <div className="mt-2.5">
+            <PixelBar value={lp.into} max={lp.span} color="var(--wq-gold)" label="等级经验" />
+          </div>
+        </div>
+
+        <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain px-3 py-1" aria-label="主导航">
           {TABS.map((t) => {
             const active = view === 'main' && tab === t.id
             return (
               <button
                 key={t.id}
-                onClick={() => {
-                  setView('main')
-                  setTab(t.id)
-                }}
+                onClick={() => setTab(t.id)}
                 aria-current={active ? 'page' : undefined}
-                className={`flex min-h-[44px] w-full items-center gap-2 border-2 px-2 py-2 text-left text-px12 ${
-                  active ? 'border-gold bg-panel-2 text-gold' : 'border-transparent text-dim hover:text-bright'
+                className={`wq-control relative flex min-h-[44px] w-full items-center gap-3 px-3 py-2 text-left text-sm font-semibold transition-colors ${
+                  active ? 'text-gold' : 'text-dim hover:bg-panel-2 hover:text-bright'
                 }`}
               >
-                <Icon name={t.icon} size={16} />
-                {t.label}
+                {active && (
+                  <motion.span
+                    layoutId={reduceMotion ? undefined : 'desktop-nav-active'}
+                    transition={{ type: 'spring', stiffness: 360, damping: 30 }}
+                    className="wq-control wq-active-tint absolute inset-0 border"
+                    aria-hidden
+                  />
+                )}
+                <span className="relative z-10 flex items-center gap-3">
+                  <Icon name={t.icon} size={18} />
+                  {t.label}
+                </span>
               </button>
             )
           })}
-          <button
-            onClick={() => setView('settings')}
-            aria-current={view === 'settings' ? 'page' : undefined}
-            className={`flex min-h-[44px] w-full items-center gap-2 border-2 px-2 py-2 text-left text-px12 ${
-              view === 'settings' ? 'border-gold bg-panel-2 text-gold' : 'border-transparent text-dim hover:text-bright'
-            }`}
-          >
-            <Icon name="settings" size={16} />
-            设置
-          </button>
         </nav>
-        <div className="shrink-0 border-t-2 border-edge px-3 py-3 text-px12 text-dim" style={{ paddingBottom: 'max(12px, env(safe-area-inset-bottom))' }}>
-          <div className="text-bright">
-            LV.{lp.level} · {rank.rank.code} {rank.rank.name}
-          </div>
-          <div className="mt-1 flex items-center gap-3 tnum">
-            <span className="flex items-center gap-1 text-gold">
-              <Icon name="coin" size={16} />
-              {profile?.coins ?? 0}
-            </span>
-            <span className="flex items-center gap-1 text-gold">
-              <Icon name="flame" size={16} />
-              {profile?.streak ?? 0}
-            </span>
+
+        {/* 快捷真题入口 + 底部工具栏 */}
+        <div
+          className="wq-border-soft shrink-0 space-y-2 border-t px-3 pt-3"
+          style={{ paddingBottom: 'max(14px, env(safe-area-inset-bottom))' }}
+        >
+          <button
+            type="button"
+            onClick={openCetPrep}
+            className="wq-control flex min-h-[40px] w-full items-center justify-between gap-2 border border-edge bg-panel-2 px-3 py-2 text-xs font-semibold text-bright transition-colors hover:border-gold hover:text-gold"
+          >
+            <span className="flex items-center gap-2"><Icon name="scroll" size={16} className="text-gold" />直达 23 套真题</span>
+            <Icon name="arrow-right" size={14} className="text-dim" />
+          </button>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              onClick={cycleTheme}
+              disabled={themeSaving}
+              aria-label={`切换主题，当前 ${currentTheme?.name ?? theme}`}
+              className="wq-control flex min-h-[40px] items-center justify-center gap-1.5 border border-edge bg-panel-2 px-2 text-xs font-semibold text-dim transition-colors hover:border-gold hover:text-bright"
+            >
+              <Icon name="palette" size={16} />
+              <span className="truncate">{currentTheme?.name ?? '主题'}</span>
+            </button>
+            <button
+              onClick={() => setView(view === 'settings' ? 'main' : 'settings')}
+              aria-current={view === 'settings' ? 'page' : undefined}
+              className={`wq-control flex min-h-[40px] items-center justify-center gap-1.5 border px-2 text-xs font-semibold transition-colors ${
+                view === 'settings'
+                  ? 'wq-active-tint text-gold'
+                  : 'border-edge bg-panel-2 text-dim hover:border-gold hover:text-bright'
+              }`}
+            >
+              <Icon name="settings" size={16} />
+              设置
+            </button>
           </div>
         </div>
       </aside>
@@ -298,70 +375,95 @@ export default function App() {
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <IOSInstallBanner />
 
-        {/* 顶栏：主题切换与设置始终可达 */}
-        <header className="flex shrink-0 items-center gap-2 border-b-2 border-edge bg-panel px-3 py-2">
-          <div className="min-w-0 flex-1">
-            <h1 className="text-px12 text-bright md:text-px24">{pageTitle}</h1>
+        {/* 顶栏：单行克制高度（<=56px），桌面端不重复「设置」按钮，展示目标与倒计时状态 */}
+        <header className="wq-panel-glass wq-border-soft flex h-14 shrink-0 items-center justify-between gap-3 border-b px-4 backdrop-blur-md">
+          <div className="flex min-w-0 items-center gap-3">
+            <h1 className="truncate text-lg font-extrabold tracking-tight text-bright">{pageTitle}</h1>
+            <span className="wq-pill hidden items-center gap-1.5 border border-edge bg-panel-2 px-2.5 py-0.5 text-xs font-semibold text-dim sm:inline-flex tnum">
+              <span>{profile?.examType === 'cet6' ? 'CET-6' : 'CET-4'}</span>
+              {daysLeft != null && daysLeft >= 0 && (
+                <>
+                  <span aria-hidden>·</span>
+                  <span className="text-gold">{daysLeft === 0 ? '今日开考' : `距考 ${daysLeft} 天`}</span>
+                </>
+              )}
+            </span>
           </div>
-          <button
-            onClick={cycleTheme}
-            disabled={themeSaving}
-            aria-label={`切换主题，当前 ${currentTheme?.name ?? theme}`}
-            className="flex min-h-[44px] min-w-[44px] items-center justify-center gap-1 border-2 border-edge px-2 text-px12 text-dim"
-          >
-            <Icon name="palette" size={16} />
-            <span className="hidden sm:inline">{currentTheme?.name ?? '主题'}</span>
-          </button>
-          <button
-            onClick={() => setView(view === 'settings' ? 'main' : 'settings')}
-            aria-label="设置"
-            aria-pressed={view === 'settings'}
-            className={`flex min-h-[44px] min-w-[44px] items-center justify-center gap-1 border-2 px-2 text-px12 ${
-              view === 'settings' ? 'border-gold text-gold' : 'border-edge text-dim'
-            }`}
-          >
-            <Icon name="settings" size={16} />
-            <span className="hidden sm:inline">设置</span>
-          </button>
+
+          {/* 移动端快速状态与主题/设置按钮 */}
+          <div className="flex items-center gap-2 md:hidden">
+            <span className="wq-pill inline-flex items-center gap-1 bg-panel-2 px-2.5 py-1 text-xs font-bold text-gold tnum">
+              <Icon name="coin" size={14} />{profile?.coins ?? 0}
+            </span>
+            <button
+              onClick={cycleTheme}
+              disabled={themeSaving}
+              aria-label={`切换主题，当前 ${currentTheme?.name ?? theme}`}
+              className="wq-control flex h-10 w-10 items-center justify-center border border-edge bg-panel-2 text-dim hover:border-gold hover:text-bright"
+            >
+              <Icon name="palette" size={18} />
+            </button>
+            <button
+              onClick={() => setView(view === 'settings' ? 'main' : 'settings')}
+              aria-label="设置"
+              aria-pressed={view === 'settings'}
+              className={`wq-control flex h-10 w-10 items-center justify-center border ${
+                view === 'settings' ? 'wq-active-tint text-gold' : 'border-edge bg-panel-2 text-dim'
+              }`}
+            >
+              <Icon name="settings" size={18} />
+            </button>
+          </div>
         </header>
 
         <main id="main-content" tabIndex={-1} ref={mainRef} className="min-h-0 flex-1 overflow-y-auto" aria-label={pageTitle}>
-          <div className="mx-auto w-full max-w-3xl xl:max-w-5xl">
+          <div className="mx-auto w-full max-w-5xl">
             <ErrorBoundary resetKey={`${view}:${tab}:${pageAttempt}`} onReset={retryPage} onExit={() => { setView('main'); setTab('today'); retryPage() }} exitLabel="回到今日">
               <Suspense fallback={<PageSkeleton page={view === 'settings' ? 'settings' : tab} />}>
-                {view === 'settings' ? (
-                  <SettingsPage onBack={() => setView('main')} />
-                ) : (
-                  <>
-                    {tab === 'today' && <TodayPage />}
-                    {tab === 'words' && <WordsPage />}
-                    {tab === 'listening' && <ListeningPage />}
-                    {tab === 'stats' && <StatsPage />}
-                    {tab === 'me' && <MePage onOpenSettings={() => setView('settings')} />}
-                  </>
-                )}
+                <motion.div
+                  key={view === 'settings' ? 'settings' : tab}
+                  initial={reduceMotion ? false : { opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                >
+                  {view === 'settings' ? (
+                    <SettingsPage onBack={() => setView('main')} />
+                  ) : (
+                    <>
+                      {tab === 'today' && <TodayPage />}
+                      {tab === 'words' && <WordsPage />}
+                      {tab === 'listening' && <ListeningPage />}
+                      {tab === 'stats' && <StatsPage />}
+                      {tab === 'me' && <MePage onOpenSettings={() => setView('settings')} />}
+                    </>
+                  )}
+                </motion.div>
               </Suspense>
             </ErrorBoundary>
           </div>
         </main>
 
         {/* 移动端底部导航 */}
-        <nav className="grid shrink-0 grid-cols-5 border-t-2 border-edge bg-panel md:hidden" aria-label="主导航" style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
+        <nav
+          className="wq-panel-glass grid shrink-0 grid-cols-5 border-t border-edge backdrop-blur-md md:hidden"
+          aria-label="主导航"
+          style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+        >
           {TABS.map((t) => {
             const active = view === 'main' && tab === t.id
             return (
               <button
                 key={t.id}
-                onClick={() => {
-                  setView('main')
-                  setTab(t.id)
-                }}
+                onClick={() => setTab(t.id)}
                 aria-current={active ? 'page' : undefined}
-                className={`flex min-h-[56px] flex-col items-center justify-center gap-1 border-t-2 text-px12 ${
-                  active ? '-mt-[2px] border-gold bg-panel-2 text-gold' : 'border-transparent text-dim'
+                className={`relative flex min-h-[56px] flex-col items-center justify-center gap-1 text-xs font-semibold transition-colors ${
+                  active ? 'text-gold' : 'text-dim'
                 }`}
               >
-                <Icon name={t.icon} size={16} />
+                {active && (
+                  <span className="absolute top-0 left-3 right-3 h-[2.5px] wq-pill bg-gold" aria-hidden />
+                )}
+                <Icon name={t.icon} size={20} />
                 {t.label}
               </button>
             )
@@ -375,47 +477,49 @@ export default function App() {
   )
 }
 
-/** 与页面树并列，战斗、首启引导和页面出错时仍可看到操作反馈。 */
 function ToastOverlay() {
   const toast = useUi((s) => s.toast)
   if (!toast) return null
   return (
-    <div key={toast.id} className="pointer-events-none fixed left-1/2 z-50 w-[calc(100%-24px)] max-w-sm -translate-x-1/2 animate-pop" style={{ top: 'calc(env(safe-area-inset-top) + 12px)' }}>
+    <div
+      key={toast.id}
+      className="pointer-events-none fixed inset-x-4 bottom-20 z-50 flex justify-center md:bottom-6"
+      style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+    >
       <div
-        className={`pixel-frame flex items-center gap-2 px-3 py-2 text-px12 ${
-          toast.kind === 'levelup' ? '!border-gold text-gold' : toast.kind === 'xp' ? '!border-pass text-pass' : ''
-        } bg-panel`}
+        className={`pixel-frame wq-panel-glass inline-flex max-w-full animate-pop items-center justify-center gap-2 px-4 py-2 text-sm font-semibold backdrop-blur-md ${
+          toast.kind === 'levelup' ? '!border-gold text-gold' : toast.kind === 'xp' ? '!border-pass text-pass' : 'text-bright'
+        }`}
         role="status"
         aria-live="polite"
       >
-        {toast.kind === 'levelup' && <Icon name="trophy" size={16} />}
-        {toast.kind === 'xp' && <Icon name="spark" size={16} />}
-        {toast.text}
+        {toast.kind === 'levelup' && <Icon name="trophy" size={16} className="shrink-0" />}
+        {toast.kind === 'xp' && <Icon name="spark" size={16} className="shrink-0" />}
+        <span className="leading-snug">{toast.text}</span>
       </div>
     </div>
   )
 }
 
-/** 分片载入时保留当前页面的布局与主题。 */
 function PageSkeleton({ page }: { page: Tab | 'settings' | 'battle' }) {
   const label = page === 'settings' ? '设置' : page === 'battle' ? '战斗' : TABS.find((t) => t.id === page)?.label
-  const block = 'animate-pulse border-2 border-edge bg-panel-2'
+  const block = 'wq-control animate-pulse bg-panel-2'
   return (
-    <div className="space-y-3 p-3 md:p-5" role="status" aria-label={`正在载入${label}`}>
-      <div className="text-px12 text-dim">正在载入{label}</div>
+    <div className="space-y-4 p-4 md:p-6" role="status" aria-label={`正在载入${label}`}>
+      <div className="text-sm text-dim">正在载入{label}</div>
       {page === 'battle' ? (
         <div aria-hidden="true" className="space-y-5">
           <div className={`${block} h-4 w-full`} />
-          <div className="flex h-40 items-center justify-center"><div className={`${block} h-20 w-20`} /></div>
+          <div className="flex h-40 items-center justify-center"><div className={`${block} h-24 w-24`} /></div>
           <div className={`${block} mx-auto h-12 w-2/3`} />
           <div className="grid grid-cols-2 gap-3">{[0, 1, 2, 3].map((i) => <div key={i} className={`${block} h-14`} />)}</div>
         </div>
       ) : (
-        <div aria-hidden="true" className="space-y-3">
+        <div aria-hidden="true" className="space-y-4">
           {(page === 'words' || page === 'listening') && (
             <div className="grid grid-cols-3 gap-2">{[0, 1, 2].map((i) => <div key={i} className={`${block} h-11`} />)}</div>
           )}
-          <div className="pixel-frame space-y-3 bg-panel p-3">
+          <div className="pixel-frame space-y-3 bg-panel p-4">
             {page === 'me' && <div className="flex items-center gap-3"><div className={`${block} h-[72px] w-[72px] shrink-0`} /><div className={`${block} h-8 w-1/2`} /></div>}
             <div className={`${block} h-4 w-1/3`} />
             {page === 'stats' || page === 'me' ? (
@@ -424,7 +528,7 @@ function PageSkeleton({ page }: { page: Tab | 'settings' | 'battle' }) {
               [0, 1, 2].map((i) => <div key={i} className={`${block} ${page === 'settings' ? 'h-11' : 'h-16'}`} />)
             )}
           </div>
-          <div className="pixel-frame space-y-3 bg-panel p-3">
+          <div className="pixel-frame space-y-3 bg-panel p-4">
             <div className={`${block} h-4 w-1/3`} />
             <div className={`${block} ${page === 'stats' ? 'h-40' : 'h-20'}`} />
           </div>
@@ -434,7 +538,6 @@ function PageSkeleton({ page }: { page: Tab | 'settings' | 'battle' }) {
   )
 }
 
-/** iOS 安装入口保留在应用壳，不遮挡学习内容。 */
 function IOSInstallBanner() {
   const [show, setShow] = useState(false)
   const [expanded, setExpanded] = useState(false)
@@ -450,24 +553,24 @@ function IOSInstallBanner() {
   if (!show) return null
 
   return (
-    <div className="shrink-0 border-b-2 border-gold bg-panel px-3 py-2">
+    <div className="wq-border-gold-soft shrink-0 border-b bg-panel px-4 py-2.5">
       <button
-        className="flex min-h-[44px] w-full items-start gap-2 text-left"
+        className="flex min-h-[40px] w-full items-start gap-2 text-left"
         onClick={() => setExpanded((e) => !e)}
         aria-expanded={expanded}
       >
         <span className="mt-[2px] text-gold">
           <Icon name="warning" size={16} />
         </span>
-        <span className="flex-1 text-px12 leading-snug text-gold">
+        <span className="flex-1 text-xs font-medium leading-snug text-gold">
           添加到主屏幕，方便离线学习。建议定期在「我的」导出学习备份。
         </span>
       </button>
       {expanded && (
-        <div className="readable mt-2 space-y-1 text-px12 text-dim">
-          <p>① 点击 Safari 底部的「分享」按钮</p>
-          <p>② 选择「添加到主屏幕」</p>
-          <p>③ 从主屏图标打开本应用</p>
+        <div className="readable mt-2 space-y-1 text-xs text-dim">
+          <p>1. 点击 Safari 底部的「分享」按钮</p>
+          <p>2. 选择「添加到主屏幕」</p>
+          <p>3. 从主屏图标打开本应用</p>
           <p className="text-gold">学习记录保存在当前设备，请定期在「我的」导出 JSON 备份。</p>
         </div>
       )}
@@ -479,7 +582,7 @@ function IOSInstallBanner() {
           size="sm"
           variant="ghost"
           onClick={() => {
-            try { localStorage.setItem('wq:ios-banner-dismissed', '1') } catch { /* 当前页面仍可收起提示。 */ }
+            try { localStorage.setItem('wq:ios-banner-dismissed', '1') } catch { /* ignore */ }
             setShow(false)
           }}
         >

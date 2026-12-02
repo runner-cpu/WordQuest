@@ -125,7 +125,7 @@ test('missing CET location document traces all 14 absent starts and the two star
       if (group.startSeconds === undefined || group.endSeconds === undefined) incompleteLoops++
     }
   }
-  assert.equal(groups, 76)
+  assert.equal(groups, 173)
   assert.equal(missingStarts, 14)
   assert.equal(incompleteLoops, 16)
   assert.match(document, /4222c1c11c62fb7c/)

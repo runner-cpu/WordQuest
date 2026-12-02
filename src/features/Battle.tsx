@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { UserWordStat, Word } from '../types/model'
-import type { Question, QuestionKind } from '../core/session'
+import type { Question, QuestionKind, SessionQueueItem } from '../core/session'
 import { appendSessionRetry, buildQuestion, buildSessionQueue, overrideRating, primaryMeaning, selectSessionQuestionKind, submitAnswer } from '../core/session'
 import { recordCombo } from '../core/progress'
 import { awardRewards } from '../core/profile'
 import { MODE_LABEL, autoRating } from '../core/fsrs'
 import { levelFromXp, rankFromPower } from '../core/game'
 import { playSfx, speak, stopSpeaking } from '../core/audio'
-import { Chest, Mascot, Monster, PixelBar, PixelButton } from '../ui/Pixel'
+import { Chest, Mascot, Monster, monsterProfile, PixelBar, PixelButton } from '../ui/Pixel'
 import { Icon } from '../ui/icons'
 import { loadRoots, rootsForWord, type RootEntry } from '../core/roots'
 import { useUi } from '../state/ui'
+import type { BattleMode } from '../state/battle'
 import { readAppearance, rememberAppearance } from '../ui/theme'
 import { db } from '../db/database'
 import { countProductionCorrect, isFamiliar } from '../core/vocabProgress'
@@ -19,8 +20,9 @@ interface BattleProps {
   reviews: Word[]
   news: Word[]
   pool: Word[]
-  /** 用户真实学过的词，用于干扰项 */
   knownWords?: Word[]
+  mode?: BattleMode
+  title?: string
   onExit: () => void
 }
 
@@ -28,12 +30,9 @@ interface Answered {
   correct: boolean
   answerText: string
   nextDue?: number
-  /** 本次作答写入的日志 id，改评级时用它定位 */
   logId?: string
 }
 
-/** 飘字：伤害数字 / XP / MISS / 击杀，自动上升消失 */
-/** 本场学过的词：结算页可回看 */
 interface LearnedWord {
   word: string
   correct: boolean
@@ -49,14 +48,13 @@ interface FloatItem {
 }
 
 const KIND_HINT: Record<QuestionKind, string> = {
-  'choice-word': '选出正确的释义',
-  'choice-meaning': '选出对应的单词',
-  spell: '根据释义拼出单词',
-  'listen-meaning': '听发音，选出释义',
-  'listen-spell': '听发音，拼出单词',
+  'choice-word': '选出最准确的中文释义',
+  'choice-meaning': '选出对应的英文单词',
+  spell: '根据释义拼写出完整单词',
+  'listen-meaning': '听发音，选出正确释义',
+  'listen-spell': '听发音，拼写出单词',
 }
 
-/** 挑战模式每题时限（毫秒），按题型区分；BOSS 词更紧 */
 function challengeMs(kind: QuestionKind | undefined, boss: boolean): number {
   let base: number
   switch (kind) {
@@ -73,18 +71,30 @@ function challengeMs(kind: QuestionKind | undefined, boss: boolean): number {
   return boss ? Math.round(base * 0.8) : base
 }
 
-/** BOSS 词的额外击杀奖励 */
+/** 连击狂热倍率：让手热时产生真实爽感与额外经验激励 */
+function comboMultiplier(combo: number): { mult: number; label: string } {
+  if (combo >= 10) return { mult: 2.0, label: 'FEVER ×2.0' }
+  if (combo >= 5) return { mult: 1.5, label: '连击 ×1.5' }
+  if (combo >= 3) return { mult: 1.2, label: '手热 ×1.2' }
+  return { mult: 1.0, label: '' }
+}
+
 const BOSS_BONUS_XP = 10
 const BOSS_BONUS_COIN = 2
+const BLITZ_DURATION_MS = 60_000
 
-export function Battle({ reviews, news, pool, knownWords, onExit }: BattleProps) {
+export function Battle({ reviews, news, pool, knownWords, mode = 'standard', title, onExit }: BattleProps) {
   const profile = useUi((s) => s.profile)
-  const initialQueue = useMemo(
-    () => buildSessionQueue(reviews.filter((word) => !isFamiliar(profile ?? undefined, word.id)), news.filter((word) => !isFamiliar(profile ?? undefined, word.id))),
-    // The round is fixed at entry; current familiarity is also checked before every question.
+  const initialQueue = useMemo((): SessionQueueItem[] => {
+    const rev = reviews.filter((word) => !isFamiliar(profile ?? undefined, word.id))
+    const nw = news.filter((word) => !isFamiliar(profile ?? undefined, word.id))
+    if (mode === 'standard') return buildSessionQueue(rev, nw)
+    return [
+      ...rev.map((word): SessionQueueItem => ({ word, isReview: true, stage: 'review' })),
+      ...nw.map((word): SessionQueueItem => ({ word, isReview: false, stage: 'introduce' })),
+    ]
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [reviews, news],
-  )
+  }, [reviews, news, mode])
 
   const [queue, setQueue] = useState(initialQueue)
   useEffect(() => setQueue(initialQueue), [initialQueue])
@@ -92,9 +102,11 @@ export function Battle({ reviews, news, pool, knownWords, onExit }: BattleProps)
   const [index, setIndex] = useState(0)
   const [question, setQuestion] = useState<Question | null>(null)
   const [typed, setTyped] = useState('')
+  const [hintRevealed, setHintRevealed] = useState(0)
   const [answered, setAnswered] = useState<Answered | null>(null)
   const [combo, setCombo] = useState(0)
   const [maxCombo, setMaxCombo] = useState(0)
+  const [heroShields, setHeroShields] = useState(3)
   const [stats, setStats] = useState({ correct: 0, total: 0, xp: 0, coins: 0, bonus: 0 })
   const [finished, setFinished] = useState(false)
   const [showRating, setShowRating] = useState(false)
@@ -105,36 +117,33 @@ export function Battle({ reviews, news, pool, knownWords, onExit }: BattleProps)
   const [floats, setFloats] = useState<FloatItem[]>([])
   const [levelUp, setLevelUp] = useState<number | null>(null)
   const [chestOpen, setChestOpen] = useState(false)
-  /** Feedback uses the persisted business state, including actual production evidence. */
   const [reviewedStat, setReviewedStat] = useState<UserWordStat | null>(null)
   const [questionError, setQuestionError] = useState('')
   const [questionLoadAttempt, setQuestionLoadAttempt] = useState(0)
-  /** 本场已答题数（用于退出确认） */
   const answeredCountRef = useRef(0)
   const [learnedWords, setLearnedWords] = useState<LearnedWord[]>([])
-  /** 挑战模式：每题限时，超时判错 */
-  const [challenge, setChallenge] = useState(() => readAppearance('wq:challenge') === '1')
+
+  // 限时挑战模式 + 60 秒闪电连击全局倒计时
+  const [challenge, setChallenge] = useState(() => mode === 'standard' && readAppearance('wq:challenge') === '1')
   const [timeLeftPct, setTimeLeftPct] = useState(1)
+  const [blitzLeftSec, setBlitzLeftSec] = useState(60)
+  const blitzDeadlineRef = useRef(Date.now() + BLITZ_DURATION_MS)
   const deadlineRef = useRef(0)
   const timeoutFiredRef = useRef(false)
   const startRef = useRef(Date.now())
   const inputRef = useRef<HTMLInputElement>(null)
   const floatIdRef = useRef(0)
-  /** 本场开局时的经验基数，用于在本地判断是否升级 */
   const xpBaseRef = useRef<number | null>(null)
   const shownLevelRef = useRef(1)
-  /**
-   * 同步提交锁。React 的 answered 状态要到下一次渲染才生效，
-   * 快速连点「确认」会在同一帧内重复提交、写多条日志、重复加经验。
-   */
   const submittingRef = useRef(false)
   const [rootsReady, setRootsReady] = useState(false)
 
   const current = queue[index]
   const currentWeight = current?.word.difficultyWeight ?? 1
-  const isBoss = currentWeight >= 1.6
+  const enemy = useMemo(() => monsterProfile(current?.word.word ?? '', currentWeight), [current?.word.word, currentWeight])
+  const isBoss = enemy.isBoss
+  const fever = comboMultiplier(combo)
 
-  // 词根表是辅助数据，加载失败不影响答题
   useEffect(() => {
     void loadRoots().then(() => setRootsReady(true))
   }, [])
@@ -150,14 +159,30 @@ export function Battle({ reviews, news, pool, knownWords, onExit }: BattleProps)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  /** 推一个飘字并自动清理（横向偏移用 crypto 随机，避免可预测的同位置堆叠） */
+  // 60 秒闪电连击全局计时器
+  useEffect(() => {
+    if (mode !== 'blitz' || finished) return
+    blitzDeadlineRef.current = Date.now() + BLITZ_DURATION_MS
+    setBlitzLeftSec(60)
+    const timer = window.setInterval(() => {
+      const leftMs = blitzDeadlineRef.current - Date.now()
+      const leftSec = Math.max(0, Math.ceil(leftMs / 1000))
+      setBlitzLeftSec(leftSec)
+      if (leftMs <= 0) {
+        window.clearInterval(timer)
+        setFinished(true)
+      }
+    }, 200)
+    return () => window.clearInterval(timer)
+  }, [mode, finished])
+
   const pushFloat = useCallback((text: string, cls: string) => {
     const id = ++floatIdRef.current
     const rnd = new Uint32Array(1)
     crypto.getRandomValues(rnd)
-    const dx = Math.round(((rnd[0] % 1000) / 1000 - 0.5) * 28)
+    const dx = Math.round(((rnd[0] % 1000) / 1000 - 0.5) * 32)
     setFloats((f) => [...f, { id, text, cls, dx }])
-    setTimeout(() => setFloats((f) => f.filter((x) => x.id !== id)), 850)
+    setTimeout(() => setFloats((f) => f.filter((x) => x.id !== id)), 860)
   }, [])
 
   useEffect(() => {
@@ -172,6 +197,7 @@ export function Battle({ reviews, news, pool, knownWords, onExit }: BattleProps)
     setQuestionError('')
     submittingRef.current = false
     setTyped('')
+    setHintRevealed(0)
     setAnswered(null)
     setShowRating(false)
     setDying(false)
@@ -186,31 +212,47 @@ export function Battle({ reviews, news, pool, knownWords, onExit }: BattleProps)
         setQueue((items) => items.filter((item, itemIndex) => itemIndex < index || item.word.id !== current.word.id))
         return
       }
-      const random = new Uint32Array(1)
-      crypto.getRandomValues(random)
-      const kind = selectSessionQuestionKind(current, countProductionCorrect(logs), random[0])
+      const rnd = new Uint32Array(1)
+      crypto.getRandomValues(rnd)
+      let kind: QuestionKind
+      if (mode === 'blitz') {
+        kind = index % 2 === 0 ? 'choice-word' : 'choice-meaning'
+      } else if (mode === 'spark') {
+        kind = current.isReview && rnd[0] % 6 === 0 ? 'listen-meaning' : index % 2 === 0 ? 'choice-word' : 'choice-meaning'
+      } else {
+        kind = selectSessionQuestionKind(current, countProductionCorrect(logs), rnd[0])
+      }
       const familiarFiltered = knownWords?.filter((word) => !isFamiliar(latestProfile, word.id))
       setQuestion(buildQuestion(current.word, kind, pool, current.isReview, stat, familiarFiltered))
       startRef.current = Date.now()
       if (isBoss) playSfx('boss')
-      if (kind === 'listen-meaning' || kind === 'listen-spell') audioTimer = setTimeout(() => void speak(current.word.word), 220)
-      if (kind === 'spell' || kind === 'listen-spell') focusTimer = setTimeout(() => inputRef.current?.focus(), 60)
-    }).catch(() => { if (!disposed) setQuestionError('学习记录未能读取，请重试本题。') })
-    return () => { disposed = true; clearTimeout(audioTimer); clearTimeout(focusTimer); stopSpeaking() }
-  }, [current, index, pool, questionLoadAttempt])
+      if (kind === 'listen-meaning' || kind === 'listen-spell') {
+        audioTimer = setTimeout(() => void speak(current.word.word), 220)
+      }
+      if (kind === 'spell' || kind === 'listen-spell') {
+        focusTimer = setTimeout(() => inputRef.current?.focus(), 60)
+      }
+    }).catch(() => {
+      if (!disposed) setQuestionError('学习记录未能读取，请重试本题。')
+    })
+    return () => {
+      disposed = true
+      clearTimeout(audioTimer)
+      clearTimeout(focusTimer)
+      stopSpeaking()
+    }
+  }, [current, index, pool, knownWords, mode, isBoss, questionLoadAttempt])
 
-  /** 结算：宝箱先抖后开，金币飞出 */
   useEffect(() => {
     if (!finished) return
     setChestOpen(false)
     const t = setTimeout(() => {
       setChestOpen(true)
       playSfx('chest')
-    }, 850)
+    }, 820)
     return () => clearTimeout(t)
   }, [finished])
 
-  /** 升级检测：本地累计经验跨过等级线就全屏庆祝 */
   useEffect(() => {
     if (xpBaseRef.current === null) return
     const total = xpBaseRef.current + stats.xp + stats.bonus
@@ -223,9 +265,8 @@ export function Battle({ reviews, news, pool, knownWords, onExit }: BattleProps)
     }
   }, [stats.xp, stats.bonus])
 
-  /** 挑战模式倒计时：超时按答错处理，与手动答错同一提交路径 */
   useEffect(() => {
-    if (!challenge || !question || answered || finished) return
+    if (!challenge || mode === 'blitz' || !question || answered || finished) return
     const total = challengeMs(question.kind, isBoss)
     deadlineRef.current = Date.now() + total
     timeoutFiredRef.current = false
@@ -244,9 +285,8 @@ export function Battle({ reviews, news, pool, knownWords, onExit }: BattleProps)
       }
     }, 100)
     return () => clearInterval(timer)
-    // commit 依赖 combo，用 ref 避免每次连击重启计时
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [challenge, question, answered, finished, index, isBoss])
+  }, [challenge, mode, question, answered, finished, index, isBoss])
 
   const finish = useCallback(() => setFinished(true), [])
 
@@ -255,13 +295,12 @@ export function Battle({ reviews, news, pool, knownWords, onExit }: BattleProps)
     else setIndex((i) => i + 1)
   }, [index, queue.length, finish])
 
-  /** The mandatory new-word production turn is separate from optional bounded retries. */
   const requeueIfWrong = useCallback(
     (word: Word, correct: boolean) => {
-      if (!current || current.word.id !== word.id) return
+      if (mode === 'blitz' || !current || current.word.id !== word.id) return
       setQueue((items) => appendSessionRetry(items, current, correct, new Set(initialQueue.map((item) => item.word.id)).size))
     },
-    [current, initialQueue],
+    [current, initialQueue, mode],
   )
 
   const commit = useCallback(
@@ -291,35 +330,41 @@ export function Battle({ reviews, news, pool, knownWords, onExit }: BattleProps)
         const n = combo + 1
         setCombo(n)
         setMaxCombo((m) => Math.max(m, n))
-        // 记录本次连击峰值，供「手感渐热」等连击成就判定
         recordCombo(n)
+        if (n % 3 === 0) setHeroShields((h) => Math.min(3, h + 1))
 
-        // 命中三连反馈：白闪 → 斩击 → 碎裂
         setSlash(true)
-        setTimeout(() => setSlash(false), 400)
+        setTimeout(() => setSlash(false), 380)
         setDying(true)
         setTimeout(() => setDying(false), 500)
 
-        // BOSS 词额外奖励（真实经验，不只是演出）
+        const { mult } = comboMultiplier(n)
+        const comboBonus = mult > 1 ? Math.max(1, Math.round(res.xp * (mult - 1))) : 0
         if (boss) {
-          bonusXp = BOSS_BONUS_XP
-          bonusCoin = BOSS_BONUS_COIN
-          void awardRewards({ xp: bonusXp, coins: bonusCoin })
-          pushFloat(`BOSS 击杀 +${bonusXp}`, 'text-gold text-px24')
+          bonusXp += BOSS_BONUS_XP
+          bonusCoin += BOSS_BONUS_COIN
+          pushFloat(`BOSS 击破 -${enemy.maxHp}`, 'text-gold font-extrabold text-base')
           playSfx('boss')
+        } else {
+          const dmg = Math.round(enemy.maxHp * mult)
+          pushFloat(mult >= 1.5 ? `CRIT -${dmg}` : `-${dmg}`, mult >= 1.5 ? 'text-gold font-extrabold text-base' : 'text-pass font-bold text-sm')
+        }
+        if (comboBonus > 0) bonusXp += comboBonus
+        if (bonusXp > 0 || bonusCoin > 0) {
+          void awardRewards({ xp: bonusXp, coins: bonusCoin })
         }
 
-        pushFloat(`+${res.xp + bonusXp} XP`, 'text-pass')
-        // 连击越高音调越高：用音高直接表达「手感在变热」
+        pushFloat(`+${res.xp + bonusXp} XP`, 'text-pass font-bold text-xs')
         playSfx('correct', 1 + Math.min(n, 12) * 0.06)
-        if (n >= 3 && n % 5 === 0) pushFloat(`${n} 连击！`, 'text-gold text-px24')
+        if (n >= 3 && n % 5 === 0) pushFloat(`${n} 连击狂热！`, 'text-gold font-extrabold text-base')
       } else {
         setCombo(0)
+        setHeroShields((h) => Math.max(0, h - 1))
         setShake(true)
         setHurt(true)
         setTimeout(() => setShake(false), 240)
         setTimeout(() => setHurt(false), 300)
-        pushFloat('MISS', 'text-fail text-px24')
+        pushFloat('格挡失误', 'text-fail font-bold text-sm')
         playSfx('wrong')
       }
 
@@ -344,7 +389,7 @@ export function Battle({ reviews, news, pool, knownWords, onExit }: BattleProps)
       requeueIfWrong(word, correct)
       return { nextDue: res.nextDue, logId: res.logId }
     },
-    [question, requeueIfWrong, combo, pushFloat],
+    [question, requeueIfWrong, combo, pushFloat, enemy.maxHp],
   )
 
   const onChoice = useCallback(
@@ -352,9 +397,18 @@ export function Battle({ reviews, news, pool, knownWords, onExit }: BattleProps)
       if (!question || answered || submittingRef.current) return
       const correct = opt === question.answer
       const res = await commit(correct, false)
+      if (mode === 'blitz' && correct) {
+        // 闪电连击模式答对后 280ms 自动切下一题，节奏丝滑不中断
+        setAnswered({ correct, answerText: question.answer, nextDue: res?.nextDue, logId: res?.logId })
+        window.setTimeout(() => {
+          if (index + 1 >= queue.length) setFinished(true)
+          else setIndex((i) => i + 1)
+        }, 280)
+        return
+      }
       setAnswered({ correct, answerText: question.answer, nextDue: res?.nextDue, logId: res?.logId })
     },
-    [question, answered, commit],
+    [question, answered, commit, mode, index, queue.length],
   )
 
   const onSubmitSpell = useCallback(async () => {
@@ -374,7 +428,6 @@ export function Battle({ reviews, news, pool, knownWords, onExit }: BattleProps)
         e.preventDefault()
         void speak(question.word.word)
       }
-      // 四选一支持 1-4 / ABCD 键作答，配合回车继续实现全程不碰鼠标
       if (!inInput && question?.options && !answered && !showRating) {
         const byNumber = ['1', '2', '3', '4'].indexOf(e.key)
         const byLetter = ['a', 'b', 'c', 'd'].indexOf(e.key.toLowerCase())
@@ -394,17 +447,14 @@ export function Battle({ reviews, news, pool, knownWords, onExit }: BattleProps)
     return () => window.removeEventListener('keydown', onKey)
   }, [question, answered, showRating, advance, onChoice])
 
-  // 进度以原始任务量为分母，重排的题不虚增总数
   const progressTotal = Math.max(1, initialQueue.length)
 
   if (queue.length === 0) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 p-6">
         <Monster weight={1} dead />
-        <p className="text-px12 text-dim">今天没有待办</p>
-        <PixelButton variant="primary" onClick={onExit}>
-          回到今日
-        </PixelButton>
+        <p className="text-sm text-dim">今天没有待办单词</p>
+        <PixelButton variant="primary" onClick={onExit}>回到今日</PixelButton>
       </div>
     )
   }
@@ -413,8 +463,7 @@ export function Battle({ reviews, news, pool, knownWords, onExit }: BattleProps)
     const acc = stats.total > 0 ? Math.round((stats.correct / stats.total) * 100) : 0
     const totalXp = stats.xp + stats.bonus
     return (
-      <div className="relative flex h-full flex-col items-center justify-center gap-3 overflow-y-auto p-4">
-        {/* 升级庆祝 */}
+      <div className="relative flex min-h-full flex-col items-center justify-center gap-4 overflow-y-auto p-5">
         {levelUp && (
           <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
             <div className="anim-lvl text-center">
@@ -424,50 +473,59 @@ export function Battle({ reviews, news, pool, knownWords, onExit }: BattleProps)
           </div>
         )}
 
-        <Chest open={chestOpen} size={88} />
-        <div className="text-px24 text-gold">战斗结算</div>
-        <div className="pixel-frame w-full max-w-sm bg-panel p-3">
-          <dl className="space-y-2">
+        <Chest open={chestOpen} size={92} />
+        <div className="text-center">
+          <div className="text-px24 text-gold">{title ? `${title} · 结算` : '战斗结算'}</div>
+          <p className="mt-1 text-xs text-dim">
+            {mode === 'spark' ? '今日连击火苗已稳稳续上！' : mode === 'blitz' ? '60 秒极限冲刺完成！' : '记忆曲线已同步更新'}
+          </p>
+        </div>
+
+        <div className="pixel-frame w-full max-w-md bg-panel p-5">
+          <dl className="space-y-2.5">
             {[
               { label: '作答次数', value: `${stats.total} 次` },
               {
-                label: '正确率',
+                label: '本轮正确率',
                 value: `${acc}%`,
                 accent: (acc >= 80 ? 'pass' : acc >= 60 ? 'gold' : 'fail') as 'pass' | 'gold' | 'fail',
               },
-              { label: '最高连击', value: `${maxCombo} 连` },
+              { label: '最高连击', value: `${maxCombo} 连`, accent: maxCombo >= 5 ? ('gold' as const) : undefined },
               { label: '获得经验', value: `+${totalXp} XP`, accent: 'gold' as const },
               { label: '获得金币', value: `+${stats.coins}`, accent: 'gold' as const },
             ].map((row, i) => (
-              <Row key={row.label} {...row} style={{ animationDelay: `${900 + i * 120}ms` }} />
+              <Row key={row.label} {...row} style={{ animationDelay: `${450 + i * 90}ms` }} />
             ))}
           </dl>
-          {/* 本场词单：答错标红，可回看 */}
+
           {learnedWords.length > 0 && (
-            <div className="mt-2 border-2 border-edge p-2">
-              <div className="mb-1 text-px12 text-dim">本场词单（{learnedWords.length}）</div>
-              <ul className="max-h-36 space-y-1 overflow-y-auto">
+            <div className="mt-4 wq-surface p-3">
+              <div className="mb-2 flex items-center justify-between text-xs font-semibold text-dim">
+                <span>本场词单（{learnedWords.length}）</span>
+                <span>标红词已优先排入下次复习</span>
+              </div>
+              <ul className="max-h-40 space-y-1.5 overflow-y-auto pr-1">
                 {learnedWords.map((w) => (
-                  <li key={w.word} className="flex items-baseline justify-between gap-2 text-px12">
-                    <span className={`min-w-0 shrink-0 ${w.correct ? 'text-bright' : 'text-fail'}`}>
+                  <li key={w.word} className="flex items-baseline justify-between gap-3 text-sm">
+                    <span className={`min-w-0 shrink-0 font-semibold ${w.correct ? 'text-bright' : 'text-fail'}`}>
                       {w.word}
                     </span>
-                    <span className="readable min-w-0 flex-1 truncate text-dim">{w.meaning}</span>
+                    <span className="readable min-w-0 flex-1 truncate text-right text-xs text-dim">{w.meaning}</span>
                   </li>
                 ))}
               </ul>
             </div>
           )}
-          <div className="mt-3 flex flex-col gap-2">
-            <PixelButton variant="primary" onClick={onExit}>
-              今日达成
-            </PixelButton>
+
+          <div className="mt-4 grid grid-cols-2 gap-2.5">
+            <PixelButton variant="primary" onClick={onExit}>今日达成</PixelButton>
             <PixelButton
-              variant="ghost"
+              variant="default"
               onClick={() => {
                 setFinished(false)
                 setChestOpen(false)
                 setIndex(0)
+                setHeroShields(3)
                 setStats({ correct: 0, total: 0, xp: 0, coins: 0, bonus: 0 })
                 setCombo(0)
                 setMaxCombo(0)
@@ -488,15 +546,12 @@ export function Battle({ reviews, news, pool, knownWords, onExit }: BattleProps)
 
   const isListening = question?.kind === 'listen-meaning' || question?.kind === 'listen-spell'
   const isSpell = question?.kind === 'spell' || question?.kind === 'listen-spell'
-  const showWord = question?.kind === 'choice-word' // 只有看词选义才亮出单词
+  const showWord = question?.kind === 'choice-word'
+  const enemyHpNow = answered?.correct ? 0 : enemy.maxHp
 
   return (
     <div className={`relative flex h-full flex-col ${shake ? 'animate-shake' : ''}`}>
-      {/* 高连击：屏幕边缘火焰光晕 */}
-      {combo >= 8 && (
-        <div className="anim-fireglow pointer-events-none absolute inset-0 z-40" aria-hidden />
-      )}
-      {/* 升级庆祝 */}
+      {combo >= 5 && <div className="anim-fireglow pointer-events-none absolute inset-0 z-40" aria-hidden />}
       {levelUp && (
         <div className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center">
           <div className="anim-lvl text-center">
@@ -505,370 +560,429 @@ export function Battle({ reviews, news, pool, knownWords, onExit }: BattleProps)
           </div>
         </div>
       )}
-      {/* 答错：红色边缘一闪，表示被怪物反击 */}
       {hurt && (
         <div
           className="pointer-events-none absolute inset-0 z-40"
-          style={{ boxShadow: 'inset 0 0 24px 8px color-mix(in srgb, var(--wq-fail) 55%, transparent)' }}
+          style={{ boxShadow: 'inset 0 0 28px 8px color-mix(in srgb, var(--wq-fail) 45%, transparent)' }}
           aria-hidden
         />
       )}
 
-      {/* 顶栏：进度 / 连击 */}
-      <div className="flex items-center gap-2 border-b-2 border-edge bg-panel px-2 py-2">
+      {/* 战斗顶栏：返回 / 进度 / 模式 / 连击倍率 */}
+      <div className="wq-panel-glass flex items-center gap-2.5 border-b border-edge px-3 py-2.5 backdrop-blur-md">
         <button
           onClick={() => {
             if (answeredCountRef.current > 0 && !finished) {
-              if (!window.confirm(`已答 ${answeredCountRef.current} 题，退出后本轮剩余题目作废。确定退出？`)) return
+              if (!window.confirm(`已答 ${answeredCountRef.current} 题，已作答记录会保留。确定退出本轮？`)) return
             }
             onExit()
           }}
           aria-label="退出战斗"
-          className="flex h-9 w-9 shrink-0 items-center justify-center border-2 border-edge text-dim"
+          className="wq-control flex h-9 w-9 shrink-0 items-center justify-center border border-edge bg-panel-2 text-dim hover:border-gold hover:text-bright"
         >
           <Icon name="arrow-right" size={16} className="rotate-180" />
         </button>
 
-        {progressTotal <= 30 ? (
-          /* 短轮次用像素点：一眼看清剩几只怪 */
-          <div className="flex min-w-0 flex-1 items-center gap-[3px] overflow-hidden" aria-label={`进度 ${index}/${progressTotal}`}>
-            {Array.from({ length: progressTotal }).map((_, i) => (
-              <span
-                key={i}
-                className="block h-2.5 w-2.5 shrink-0 border border-black"
-                style={{
-                  background:
-                    i < index ? 'var(--wq-gold)' : i === index ? 'var(--wq-pass)' : 'var(--wq-panel-2)',
-                }}
-              />
-            ))}
-          </div>
-        ) : (
-          <div className="min-w-0 flex-1">
-            <PixelBar value={Math.min(index, progressTotal)} max={progressTotal} label="本轮进度" />
-          </div>
+        {title && (
+          <span className="wq-pill wq-gold-badge hidden shrink-0 px-2.5 py-0.5 text-xs font-bold sm:inline-flex">
+            {title}
+          </span>
         )}
 
-        <button
-          onClick={() => {
-            const next = !challenge
-            setChallenge(next)
-            rememberAppearance('wq:challenge', next ? '1' : '0')
-          }}
-          aria-pressed={challenge}
-          aria-label={challenge ? '关闭限时挑战' : '开启限时挑战'}
-          title={challenge ? '限时挑战中：点击关闭' : '限时挑战：每题倒计时'}
-          className={`flex h-8 w-8 shrink-0 items-center justify-center border-2 text-px12 ${
-            challenge ? 'border-gold text-gold' : 'border-edge text-dim'
-          }`}
-        >
-          <Icon name="clock" size={16} />
-        </button>
+        <div className="min-w-0 flex-1">
+          <PixelBar value={Math.min(index, progressTotal)} max={progressTotal} color="var(--wq-gold)" label="本轮进度" />
+        </div>
+
+        {mode === 'blitz' ? (
+          <span
+            className={`wq-pill inline-flex shrink-0 items-center gap-1 px-2.5 py-1 font-mono text-xs font-bold tnum ${
+              blitzLeftSec <= 10 ? 'wq-fail-badge' : 'wq-gold-badge'
+            }`}
+            role="timer"
+            aria-label={`剩余 ${blitzLeftSec} 秒`}
+          >
+            <Icon name="clock" size={14} />{blitzLeftSec}s
+          </span>
+        ) : (
+          <button
+            onClick={() => {
+              const next = !challenge
+              setChallenge(next)
+              rememberAppearance('wq:challenge', next ? '1' : '0')
+            }}
+            aria-pressed={challenge}
+            aria-label={challenge ? '关闭限时挑战' : '开启限时挑战'}
+            title={challenge ? '限时挑战中：点击关闭' : '限时挑战：每题倒计时'}
+            className={`wq-control flex h-9 w-9 shrink-0 items-center justify-center border ${
+              challenge ? 'wq-active-tint text-gold' : 'border-edge bg-panel-2 text-dim hover:text-bright'
+            }`}
+          >
+            <Icon name="clock" size={16} />
+          </button>
+        )}
+
         {combo >= 2 && (
           <span
             key={combo}
-            className={`anim-combo shrink-0 text-px12 tnum ${
-              combo >= 10 ? 'text-fail' : combo >= 5 ? 'text-gold' : 'text-bright'
+            className={`anim-combo wq-pill inline-flex shrink-0 items-center gap-1 px-2.5 py-0.5 text-xs font-extrabold tnum ${
+              combo >= 10 ? 'wq-fail-badge' : combo >= 5 ? 'wq-gold-badge' : 'bg-panel-2 text-bright'
             }`}
           >
-            {combo >= 5 && (
-              <span className="anim-flame mr-[2px] inline-flex align-[-1px] text-gold">
-                <Icon name="flame" size={12} />
-              </span>
-            )}
-            {combo} 连
+            {combo >= 3 && <Icon name="flame" size={13} className="anim-flame text-gold" />}
+            {combo} 连{fever.label ? ` · ${fever.label}` : ''}
           </span>
         )}
-        <span className="shrink-0 text-px12 text-dim tnum">
+        <span className="shrink-0 font-mono text-xs font-semibold text-dim tnum">
           {Math.min(index + 1, progressTotal)}/{progressTotal}
         </span>
       </div>
 
-      <div className="flex flex-1 flex-col overflow-hidden">
-        {/* 挑战模式倒计时条：绿→金→红，超时即判错 */}
-        {challenge && !answered && !finished && (
-          <div className="h-1.5 w-full bg-bg" role="timer" aria-label="剩余时间">
-            <div
-              className="h-full transition-[width] duration-100"
-              style={{
-                width: `${timeLeftPct * 100}%`,
-                background:
-                  timeLeftPct > 0.5 ? 'var(--wq-pass)' : timeLeftPct > 0.25 ? 'var(--wq-gold)' : 'var(--wq-fail)',
-              }}
-            />
-          </div>
-        )}
-
-        {/* 上段：怪物舞台。固定高度，视线落点稳定 */}
-        <div
-          className="relative flex shrink-0 flex-col items-center justify-center overflow-hidden border-b-2 border-edge bg-panel/40 py-2"
-          style={{
-            backgroundImage:
-              'repeating-linear-gradient(90deg, transparent 0 6px, color-mix(in srgb, var(--wq-edge) 25%, transparent) 6px 8px)',
-          }}
-        >
-          <div className="relative flex w-full items-end justify-center gap-12 px-4">
-            {/* 我方：勇者。明确「谁在攻击谁」——命中时它向前突进，答错时怪物反扑 */}
-            <div className={`shrink-0 ${slash ? 'anim-hop' : ''}`} aria-hidden>
-              <Mascot
-                stage={rankFromPower(profile?.powerPeak ?? 0).rank.mascotStage}
-                size={40}
-                mood={hurt ? 'sad' : 'happy'}
-                skin={profile?.mascot.skin}
-              />
-            </div>
-            {/* 敌方：这只词怪才是被攻击的对象 */}
-            <div className={`relative ${hurt ? 'anim-lunge' : ''}`}>
-              <Monster weight={currentWeight} dying={dying} />
-              {/* 斩击光 */}
-              {slash && (
-                <span
-                  className="anim-slash pointer-events-none absolute top-1/2 left-1/2 h-2 w-28 -translate-y-1/2 bg-white"
-                  style={{ boxShadow: '0 0 12px 4px rgba(255,255,255,.8)' }}
-                  aria-hidden
-                />
-              )}
-              {/* 飘字层 */}
-              {floats.map((f) => (
-                <span
-                  key={f.id}
-                  className={`anim-float pointer-events-none absolute top-0 left-1/2 whitespace-nowrap ${f.cls}`}
-                  style={{ marginLeft: f.dx }}
-                >
-                  {f.text}
-                </span>
-              ))}
-            </div>
-          </div>
-          <div className="relative mt-1 flex items-center gap-2 text-px12 text-dim">
-            {isBoss && (
-              <span className="border-2 border-gold px-1 text-px12 leading-none text-gold">BOSS</span>
-            )}
-            {MODE_LABEL[question?.kind ?? 'choice-word']} · {current?.isReview ? '复习' : '新词'}
-          </div>
-        </div>
-
-        {/* 中段：题干，可滚动。紧随舞台（justify-start），避免大屏上题目被推到下半屏 */}
-        <div className="flex min-h-0 flex-1 flex-col justify-start overflow-y-auto px-3 pt-3 pb-3">
-        <div className={`w-full ${answered ? 'hidden' : ''}`}>
-        {!question && <p className="readable text-dim" role="status">{questionError || '正在准备本题…'}</p>}
-        {questionError && <PixelButton onClick={() => setQuestionLoadAttempt((attempt) => attempt + 1)}>重试本题</PixelButton>}
-        <div className="mb-2 text-center text-px12 text-dim">{KIND_HINT[question?.kind ?? 'choice-word']}</div>
-
-        {/* 题面 */}
-        {question && showWord && (
-          <div className="mb-2 text-center">
-            <div className="text-px36 text-bright">{question.word.word}</div>
-            {question.word.phonetic && <div className="mt-1 text-px12 text-dim">/{question.word.phonetic}/</div>}
-            <PixelButton
-              size="sm"
-              variant="ghost"
-              className="mt-1"
-              icon="speaker"
-              ariaLabel="朗读单词"
-              onClick={() => void speak(question.word.word)}
-            >
-              朗读
-            </PixelButton>
-          </div>
-        )}
-
-        {question && question.kind === 'choice-meaning' && (
-          <div className="readable mb-2 w-full px-1 text-center text-[20px] leading-snug text-bright">
-            {primaryMeaning(question.word)}
-          </div>
-        )}
-
-        {question && question.kind === 'spell' && (
-          <div className="mb-2 text-center">
-            <div className="readable px-1 text-[18px] leading-snug text-bright">{question.word.definition}</div>
-            {question.word.phonetic && <div className="mt-1 text-px12 text-dim">/{question.word.phonetic}/</div>}
-          </div>
-        )}
-
-        {question && isListening && (
-          <div className="mb-2 flex justify-center">
-            <PixelButton icon="speaker" onClick={() => void speak(question.word.word)}>
-              再听一遍
-            </PixelButton>
-          </div>
-        )}
-
-        </div>
-
-        {/* 作答区：紧随题干，与题干共同居中 */}
-        <div className={`w-full ${answered ? 'mt-0' : 'mt-3'}`}>
-        {/* 四选一：1-4 数字键也可作答 */}
-        {question?.options && !answered && (
-          <div className="grid grid-cols-1 gap-2">
-            {question.options.map((opt, i) => {
-              return (
-                <button
-                  key={`${opt}-${i}`}
-                  disabled={Boolean(answered)}
-                  onClick={() => void onChoice(opt)}
-                  className={`pixel-btn grid grid-cols-[16px_1fr] items-baseline gap-2 px-3 py-3 text-left ${
-                    question.kind === 'choice-word' ? 'readable text-[15px]' : 'text-px12'
-                  }`}
-                >
-                  <span className="text-px12 text-dim">{'ABCD'[i]}</span>
-                  <span>{opt}</span>
-                </button>
-              )
-            })}
-          </div>
-        )}
-
-        {/* 拼写 */}
-        {question && isSpell && !answered && (
-          <form
-            className="flex flex-col gap-2"
-            onSubmit={(e) => {
-              e.preventDefault()
-              void onSubmitSpell()
+      {/* 限时进度条 */}
+      {challenge && mode !== 'blitz' && !answered && !finished && (
+        <div className="h-1.5 w-full bg-panel-2" role="timer" aria-label="剩余时间">
+          <div
+            className="h-full transition-[width] duration-100"
+            style={{
+              width: `${timeLeftPct * 100}%`,
+              background: timeLeftPct > 0.5 ? 'var(--wq-pass)' : timeLeftPct > 0.25 ? 'var(--wq-gold)' : 'var(--wq-fail)',
             }}
-          >
-            <input
-              ref={inputRef}
-              value={typed}
-              onChange={(e) => setTyped(e.target.value)}
-              disabled={Boolean(answered)}
-              autoCapitalize="off"
-              autoCorrect="off"
-              spellCheck={false}
-              aria-label="拼写答案"
-              placeholder="输入拼写后回车"
-              className="pixel-input w-full px-3 py-3 text-center text-px24 tracking-widest"
-            />
-            <PixelButton type="submit" variant="primary" onClick={() => void onSubmitSpell()}>
-              确认
-            </PixelButton>
-          </form>
+          />
+        </div>
+      )}
+
+      {/* 主内容容器：紧凑平衡，消除旧版 55% 死空屏 */}
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4 md:p-5">
+        {/* RPG 对战舞台：左勇者护盾 + 右词怪血条与图鉴身份 */}
+        <div className="pixel-frame relative overflow-hidden bg-panel p-4">
+          <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3">
+            {/* 我方勇者 */}
+            <div className="flex flex-col items-center gap-2">
+              <div className="flex items-center gap-1" aria-label={`护盾 ${heroShields}/3`}>
+                {[0, 1, 2].map((i) => (
+                  <Icon
+                    key={i}
+                    name="shield"
+                    size={16}
+                    className={i < heroShields ? 'text-pass' : 'text-edge opacity-40'}
+                  />
+                ))}
+              </div>
+              <div className={slash ? 'anim-hop' : ''}>
+                <Mascot
+                  stage={rankFromPower(profile?.powerPeak ?? 0).rank.mascotStage}
+                  size={56}
+                  mood={hurt ? 'sad' : answered?.correct ? 'happy' : 'idle'}
+                  skin={profile?.mascot.skin}
+                />
+              </div>
+              <span className="text-xs font-semibold text-dim">{profile?.mascot.name ?? '阿词'}</span>
+            </div>
+
+            {/* 中央交锋徽标 */}
+            <div className="flex flex-col items-center gap-1">
+              <span className="wq-pill border border-edge bg-panel-2 px-2.5 py-0.5 font-mono text-[11px] font-bold text-dim">
+                VS
+              </span>
+              <span className="text-[11px] font-medium text-dim">
+                {MODE_LABEL[question?.kind ?? 'choice-word']} · {current?.isReview ? '复习' : '新词'}
+              </span>
+            </div>
+
+            {/* 敌方词怪 + 实时 HP 血条 */}
+            <div className="flex flex-col items-center gap-1.5">
+              <div className="w-full max-w-[140px]">
+                <div className="mb-1 flex items-center justify-between gap-1 text-[11px]">
+                  <span className={`truncate font-bold ${isBoss ? 'text-gold' : 'text-bright'}`}>{enemy.name}</span>
+                  <span className="font-mono text-dim tnum">{enemyHpNow}/{enemy.maxHp}</span>
+                </div>
+                <PixelBar value={enemyHpNow} max={enemy.maxHp} color={isBoss ? 'var(--wq-gold)' : 'var(--wq-fail)'} label="词怪血量" />
+              </div>
+
+              <div className={`relative ${hurt ? 'anim-lunge' : ''}`}>
+                <Monster weight={currentWeight} word={current?.word.word} dying={dying} size={64} />
+                {slash && (
+                  <span
+                    className="anim-slash pointer-events-none absolute top-1/2 left-1/2 h-2 w-28 -translate-y-1/2 bg-white"
+                    style={{ boxShadow: '0 0 14px 4px rgba(255,255,255,.85)' }}
+                    aria-hidden
+                  />
+                )}
+                {floats.map((f) => (
+                  <span
+                    key={f.id}
+                    className={`anim-float pointer-events-none absolute -top-2 left-1/2 whitespace-nowrap ${f.cls}`}
+                    style={{ marginLeft: f.dx }}
+                  >
+                    {f.text}
+                  </span>
+                ))}
+              </div>
+              {isBoss && (
+                <span className="wq-pill wq-gold-badge px-2 py-0.5 text-[11px] font-bold">
+                  BOSS · 击破 +{BOSS_BONUS_XP} XP
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* 题目卡片 + 交互作答区 */}
+        {!answered && !question && (
+          <div className="pixel-frame flex flex-col items-center gap-3 bg-panel p-5">
+            <p className="readable text-sm text-dim" role="status">{questionError || '正在准备本题…'}</p>
+            {questionError && <PixelButton onClick={() => setQuestionLoadAttempt((attempt) => attempt + 1)}>重试本题</PixelButton>}
+          </div>
+        )}
+        {!answered && question && (
+          <div className="pixel-frame flex flex-col gap-4 bg-panel p-5">
+            <div className="text-center text-xs font-semibold text-dim">{KIND_HINT[question.kind]}</div>
+
+            {showWord && (
+              <div className="text-center">
+                <div className="text-px36 text-bright" lang="en">{question.word.word}</div>
+                {question.word.phonetic && (
+                  <div className="ipa-phonetic mt-1.5 text-dim">/{question.word.phonetic}/</div>
+                )}
+                <div className="mt-2.5 flex justify-center">
+                  <PixelButton size="sm" variant="ghost" icon="speaker" ariaLabel="朗读单词" onClick={() => void speak(question.word.word)}>
+                    朗读发音<span className="hidden sm:inline"> (Space)</span>
+                  </PixelButton>
+                </div>
+              </div>
+            )}
+
+            {question.kind === 'choice-meaning' && (
+              <div className="readable px-2 text-center text-xl font-bold leading-snug text-bright">
+                {primaryMeaning(question.word)}
+              </div>
+            )}
+
+            {question.kind === 'spell' && (
+              <div className="text-center">
+                <div className="readable px-2 text-lg font-bold leading-snug text-bright">{question.word.definition}</div>
+                {question.word.phonetic && <div className="ipa-phonetic mt-1.5 text-dim">/{question.word.phonetic}/</div>}
+              </div>
+            )}
+
+            {isListening && (
+              <div className="flex flex-col items-center gap-2 py-1">
+                <PixelButton variant="primary" icon="speaker" onClick={() => void speak(question.word.word)}>
+                  播放单词发音<span className="hidden sm:inline"> (Space)</span>
+                </PixelButton>
+                <span className="text-xs text-dim">可反复重听，支持键盘快捷操作</span>
+              </div>
+            )}
+
+            {/* 四选一选项组 */}
+            {question.options && (
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {question.options.map((opt, i) => (
+                  <button
+                    key={`${opt}-${i}`}
+                    disabled={Boolean(answered)}
+                    onClick={() => void onChoice(opt)}
+                    className={`pixel-btn grid grid-cols-[24px_1fr] items-center gap-2.5 px-3.5 py-3.5 text-left ${
+                      question.kind === 'choice-word' ? 'readable text-[15px] font-medium' : 'font-semibold'
+                    }`}
+                  >
+                    <span className="wq-pill flex h-6 w-6 items-center justify-center bg-panel font-mono text-xs font-bold text-dim">
+                      {'ABCD'[i]}
+                    </span>
+                    <span className="min-w-0 break-words">{opt}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* 拼写题：字母槽实时反馈 + 渐进首字母提示（类 Qwerty-Learner 手感） */}
+            {isSpell && (
+              <form
+                className="flex flex-col gap-3"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  void onSubmitSpell()
+                }}
+              >
+                {/* 字母槽位可视化 */}
+                <div className="flex flex-wrap justify-center gap-1.5" aria-hidden="true">
+                  {question.answer.split('').map((ch, idx) => {
+                    const userChar = typed[idx]
+                    const isHinted = idx < hintRevealed
+                    const matched = userChar ? userChar.toLowerCase() === ch.toLowerCase() : false
+                    return (
+                      <span
+                        key={idx}
+                        className={`wq-control flex h-9 w-7 items-center justify-center border font-mono text-base font-bold ${
+                          userChar
+                            ? matched
+                              ? 'wq-pass-tint'
+                              : 'wq-fail-tint'
+                            : isHinted
+                              ? 'wq-active-tint text-gold'
+                              : 'border-edge bg-panel-2 text-dim'
+                        }`}
+                      >
+                        {userChar || (isHinted ? ch : '·')}
+                      </span>
+                    )
+                  })}
+                </div>
+
+                <input
+                  ref={inputRef}
+                  value={typed}
+                  onChange={(e) => setTyped(e.target.value)}
+                  disabled={Boolean(answered)}
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  aria-label="拼写答案"
+                  placeholder="输入拼写后回车"
+                  className="pixel-input w-full px-4 py-3 text-center font-mono text-xl font-bold tracking-widest"
+                />
+                <div className="grid grid-cols-[auto_1fr] gap-2.5">
+                  <PixelButton
+                    type="button"
+                    variant="ghost"
+                    icon="spark"
+                    disabled={hintRevealed >= Math.max(1, question.answer.length - 1)}
+                    onClick={() => {
+                      const next = Math.min(question.answer.length - 1, hintRevealed + 1)
+                      setHintRevealed(next)
+                      if (!typed) setTyped(question.answer.slice(0, next))
+                      inputRef.current?.focus()
+                    }}
+                  >
+                    提示字母
+                  </PixelButton>
+                  <PixelButton type="submit" variant="primary" onClick={() => void onSubmitSpell()}>
+                    确认攻击 (Enter)
+                  </PixelButton>
+                </div>
+              </form>
+            )}
+          </div>
         )}
 
-        {/* 作答反馈 */}
-        {answered && (
-          <div className="mt-3 animate-pop">
+        {/* 作答即时反馈卡 */}
+        {answered && question && (
+          <div className="animate-pop space-y-3">
             <div
-              className="pixel-frame bg-panel p-3"
+              className="pixel-frame bg-panel p-5"
               style={{ borderColor: answered.correct ? 'var(--wq-pass)' : 'var(--wq-fail)' }}
             >
-              <div
-                className={`mb-2 flex items-center gap-1 text-px12 ${
-                  answered.correct ? 'text-pass' : 'text-fail'
-                }`}
-              >
-                <Icon name={answered.correct ? 'check' : 'cross'} size={16} />
-                {answered.correct ? '正确' : '答错了'}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className={`flex items-center gap-1.5 text-sm font-bold ${answered.correct ? 'text-pass' : 'text-fail'}`}>
+                  <Icon name={answered.correct ? 'check' : 'cross'} size={18} />
+                  {answered.correct ? '击中要害！' : '词怪反击，已加入本轮重练'}
+                </div>
+                <PixelButton size="sm" variant="ghost" icon="speaker" ariaLabel="朗读单词" onClick={() => void speak(question.word.word)}>
+                  朗读
+                </PixelButton>
               </div>
-              <div className="text-px24 text-bright">{question?.word.word}</div>
-              {question?.word.phonetic && <div className="text-px12 text-dim">/{question.word.phonetic}/</div>}
+
+              <div className="mt-2 flex flex-wrap items-baseline gap-3">
+                <div className="text-2xl font-extrabold text-bright" lang="en">{question.word.word}</div>
+                {question.word.phonetic && <div className="ipa-phonetic text-dim">/{question.word.phonetic}/</div>}
+              </div>
+
               <div className="readable mt-2 whitespace-pre-line text-[15px] leading-relaxed text-bright">
-                {question?.word.definition}
+                {question.word.definition}
               </div>
+
               {wordRoots.length > 0 && (
-                <div className="mt-2 border-t-2 border-edge pt-2">
-                  <div className="mb-1 text-px12 text-dim">词根拆解</div>
+                <div className="wq-border-soft mt-3 border-t pt-3">
+                  <div className="mb-1.5 text-xs font-semibold text-dim">词根拆解</div>
                   <ul className="space-y-1">
                     {wordRoots.slice(0, 3).map((r) => (
-                      <li key={r.id} className="flex items-baseline gap-2 text-px12">
-                        <span className="min-w-0 max-w-[40%] break-words text-gold">{r.form}</span>
+                      <li key={r.id} className="flex items-baseline gap-2 text-xs">
+                        <span className="font-mono font-bold text-gold">{r.form}</span>
                         <span className="text-dim">{r.cls}</span>
-                        <span className={`min-w-0 flex-1 truncate ${r.meaningZh ? 'text-bright' : 'text-dim'}`}>
-                          {r.meaning}
-                        </span>
+                        <span className={`min-w-0 flex-1 truncate ${r.meaningZh ? 'text-bright' : 'text-dim'}`}>{r.meaning}</span>
                       </li>
                     ))}
                   </ul>
                 </div>
               )}
-              {(question?.kind === 'spell' || question?.kind === 'listen-spell') && !answered.correct && typed.trim() && (
-                <div className="mt-2 border-t-2 border-edge pt-2 text-px12">
+
+              {(question.kind === 'spell' || question.kind === 'listen-spell') && !answered.correct && typed.trim() && (
+                <div className="wq-border-soft mt-3 border-t pt-3 text-xs">
                   <div className="mb-1 text-dim">拼写对比</div>
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-                    <span>
-                      <span className="text-dim">你写的 </span>
-                      <span className="text-fail">{typed.trim()}</span>
-                    </span>
-                    <span>
-                      <span className="text-dim">正确 </span>
-                      <span className="text-pass">{question?.word.word}</span>
-                    </span>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-sm">
+                    <span><span className="font-sans text-xs text-dim">你写的 </span><span className="text-fail">{typed.trim()}</span></span>
+                    <span><span className="font-sans text-xs text-dim">正确 </span><span className="font-bold text-pass">{question.word.word}</span></span>
                   </div>
                 </div>
               )}
-              <div className="mt-3 flex items-center gap-3 border-t-2 border-edge pt-2">
-                {/* FSRS estimates the interval; mastery also requires actual production evidence. */}
+
+              {/* FSRS 记忆强度环 */}
+              <div className="wq-border-soft mt-4 flex items-center gap-3.5 border-t pt-3">
                 {(() => {
                   const stab = reviewedStat?.fsrs.stability ?? 0
                   const pct = Math.min(1, stab / 45)
-                  const C = 2 * Math.PI * 15
+                  const C = 2 * Math.PI * 16
                   const color = reviewedStat?.state === 'mastered' ? 'var(--wq-pass)' : reviewedStat?.state === 'review' ? 'var(--wq-gold)' : 'var(--wq-fail)'
                   return (
-                    <div className="relative h-10 w-10 shrink-0" role="img" aria-label={`FSRS 估算记忆强度约 ${Math.round(stab)} 天`}>
-                      <svg width="40" height="40" viewBox="0 0 40 40">
-                        <circle cx="20" cy="20" r="15" fill="none" stroke="var(--wq-panel-2)" strokeWidth="5" />
+                    <div className="relative h-11 w-11 shrink-0" role="img" aria-label={`FSRS 估算记忆强度约 ${Math.round(stab)} 天`}>
+                      <svg width="44" height="44" viewBox="0 0 44 44">
+                        <circle cx="22" cy="22" r="16" fill="none" stroke="var(--wq-panel-2)" strokeWidth="4.5" />
                         <circle
-                          cx="20"
-                          cy="20"
-                          r="15"
+                          cx="22"
+                          cy="22"
+                          r="16"
                           fill="none"
                           stroke={color}
-                          strokeWidth="5"
+                          strokeWidth="4.5"
+                          strokeLinecap="round"
                           strokeDasharray={`${(pct * C).toFixed(1)} ${C.toFixed(1)}`}
-                          transform="rotate(-90 20 20)"
+                          transform="rotate(-90 22 22)"
                         />
                       </svg>
-                      <span
-                        className="absolute inset-0 flex items-center justify-center text-px12 tnum"
-                        style={{ color }}
-                      >
+                      <span className="absolute inset-0 flex items-center justify-center font-mono text-xs font-bold tnum" style={{ color }}>
                         {Math.round(stab)}
                       </span>
                     </div>
                   )
                 })()}
                 <div className="min-w-0 flex-1">
-                  <div className="text-px12 text-dim">记忆强度（FSRS 估算）</div>
-                  <div className="text-px12 text-bright">
-                    约 {Math.round(reviewedStat?.fsrs.stability ?? 0)} 天 ·{' '}
-                    {reviewedStat?.state === 'mastered' ? '已掌握' : reviewedStat?.state === 'review' ? '复习中' : '学习中'}
+                  <div className="text-xs font-semibold text-bright">
+                    记忆强度（FSRS 估算）约 {Math.round(reviewedStat?.fsrs.stability ?? 0)} 天 · {reviewedStat?.state === 'mastered' ? '已掌握' : reviewedStat?.state === 'review' ? '复习中' : '学习中'}
                   </div>
-                  <div className="mt-0.5 text-px12 text-dim">{(reviewedStat?.productionCorrectCount ?? 0) > 0 ? `已记录 ${reviewedStat?.productionCorrectCount} 次主动拼写` : '待完成一次准确拼写或听写'}</div>
-                  <div className="mt-0.5 text-px12 text-dim">
+                  <div className="mt-0.5 text-xs text-dim">
+                    {(reviewedStat?.productionCorrectCount ?? 0) > 0 ? `已记录 ${reviewedStat?.productionCorrectCount} 次主动拼写` : '待完成一次准确拼写或听写'}
+                  </div>
+                  <div className="mt-0.5 text-xs text-dim">
                     下次复习：{answered.nextDue ? formatDue(answered.nextDue) : '已加入队列'}
                   </div>
                 </div>
               </div>
             </div>
+
             {!showRating && (
-              <PixelButton className="mt-2 w-full" variant="primary" onClick={advance}>
+              <PixelButton className="w-full !py-3" variant="primary" onClick={advance}>
                 继续
               </PixelButton>
             )}
           </div>
         )}
-        </div>
-        </div>
       </div>
 
-      {/* 手动评级（可选，默认自动评级） */}
+      {/* 手动覆盖 FSRS 评级 */}
       {answered && !showRating && (
-        <div className="border-t-2 border-edge bg-panel px-3 py-2">
-          <button className="w-full text-px12 text-dim underline decoration-dotted" onClick={() => setShowRating(true)}>
-            手动调整评级
+        <div className="border-t border-edge bg-panel px-4 py-2">
+          <button className="w-full text-xs text-dim underline decoration-dotted hover:text-bright" onClick={() => setShowRating(true)}>
+            觉得系统估分不准？手动调整记忆评级
           </button>
         </div>
       )}
       {answered && showRating && question && (
-        <div className="grid grid-cols-4 gap-1 border-t-2 border-edge bg-panel p-2">
+        <div className="grid grid-cols-4 gap-2 border-t border-edge bg-panel p-2.5">
           {[1, 2, 3, 4].map((r) => (
             <button
               key={r}
               className={`pixel-btn pixel-btn-sm ${r === 1 ? 'pixel-btn-fail' : r === 4 ? 'pixel-btn-pass' : ''}`}
               onClick={async () => {
                 if (!question || !answered.logId) return
-                // 只修正刚才那条日志的评级，不重复计分
                 const res = await overrideRating(question.word.id, answered.logId, r as 1 | 2 | 3 | 4)
                 if (res) setAnswered((a) => (a ? { ...a, nextDue: res.nextDue } : a))
                 setShowRating(false)
@@ -896,16 +1010,15 @@ function Row({
   style?: React.CSSProperties
 }) {
   const color =
-    accent === 'gold' ? 'text-gold' : accent === 'pass' ? 'text-pass' : accent === 'fail' ? 'text-fail' : 'text-bright'
+    accent === 'gold' ? 'text-gold font-bold' : accent === 'pass' ? 'text-pass font-bold' : accent === 'fail' ? 'text-fail font-bold' : 'text-bright font-semibold'
   return (
-    <div className="anim-rowin flex items-center justify-between border-b border-edge/60 pb-1" style={style}>
-      <dt className="text-px12 text-dim">{label}</dt>
-      <dd className={`text-px12 ${color} tnum`}>{value}</dd>
+    <div className="wq-border-subtle anim-rowin flex items-center justify-between border-b pb-2 text-sm" style={style}>
+      <dt className="text-dim">{label}</dt>
+      <dd className={`${color} tnum`}>{value}</dd>
     </div>
   )
 }
 
-/** 把到期时间转成「X 分钟后 / X 天后」这种直观说法 */
 function formatDue(ts: number): string {
   const diff = ts - Date.now()
   if (diff <= 0) return '现在'
@@ -918,7 +1031,6 @@ function formatDue(ts: number): string {
   return `${Math.round(days / 30)} 个月后`
 }
 
-/** 编辑距离，用于「擦边」判定（只差一个字母仍判通过） */
 function editDistance(a: string, b: string): number {
   if (a === b) return 0
   if (Math.abs(a.length - b.length) > 2) return 99

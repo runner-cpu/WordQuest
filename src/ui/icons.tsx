@@ -1,10 +1,45 @@
 /**
- * 16×16 网格像素图标集。
- * 世界约定：只用 1px 方块、直角、单色 currentColor，shape-rendering=crispEdges。
- * 不用 emoji、不用线性图标库。像素世界里 emoji 是彩色位图，会破坏整套
- * 视觉语言（且跨平台外观不一致）。
+ * 统一图标组件：
+ * - 现代模式（soft / calm / focus）采用 @phosphor-icons/react（duotone 风格，笔画统一）；
+ * - 像素模式（pixel）自动切换为 16×16 crispEdges 像素图标，保持复古 RPG 纯正味。
+ * 全站禁用 Emoji 充当 UI 图标。
  */
 import type { CSSProperties } from 'react'
+import {
+  ArrowRight,
+  BookOpenText,
+  ChartLineUp,
+  CheckCircle,
+  ClockCountdown,
+  Coins,
+  Compass,
+  Crown,
+  Fire,
+  GearSix,
+  Gift,
+  Headphones,
+  Heart,
+  Lightning,
+  ListBullets,
+  LockSimple,
+  MagnifyingGlass,
+  Medal,
+  Palette,
+  Pause,
+  Play,
+  Plus,
+  Repeat,
+  Scroll,
+  ShieldCheck,
+  Sparkle,
+  SpeakerHigh,
+  Sword,
+  Target,
+  Trophy,
+  WarningCircle,
+  X,
+} from '@phosphor-icons/react'
+import { useUi } from '../state/ui'
 
 export type IconName =
   | 'sword'
@@ -29,6 +64,16 @@ export type IconName =
   | 'list'
   | 'palette'
   | 'settings'
+  | 'lightning'
+  | 'shield'
+  | 'compass'
+  | 'repeat'
+  | 'play'
+  | 'pause'
+  | 'search'
+  | 'heart'
+  | 'crown'
+  | 'scroll'
 
 interface IconProps {
   name: IconName
@@ -39,111 +84,120 @@ interface IconProps {
   label?: string
 }
 
-/* 每个图标是一组 [x, y, w, h] 矩形 */
-const SHAPES: Record<IconName, [number, number, number, number][]> = {
+const PHOSPHOR_MAP = {
+  sword: Sword,
+  book: BookOpenText,
+  headphones: Headphones,
+  chart: ChartLineUp,
+  medal: Medal,
+  coin: Coins,
+  flame: Fire,
+  speaker: SpeakerHigh,
+  trophy: Trophy,
+  lock: LockSimple,
+  gift: Gift,
+  spark: Sparkle,
+  check: CheckCircle,
+  cross: X,
+  warning: WarningCircle,
+  clock: ClockCountdown,
+  target: Target,
+  'arrow-right': ArrowRight,
+  plus: Plus,
+  list: ListBullets,
+  palette: Palette,
+  settings: GearSix,
+  lightning: Lightning,
+  shield: ShieldCheck,
+  compass: Compass,
+  repeat: Repeat,
+  play: Play,
+  pause: Pause,
+  search: MagnifyingGlass,
+  heart: Heart,
+  crown: Crown,
+  scroll: Scroll,
+} as const
+
+/* 像素模式下保留 16×16 网格精灵 */
+const PIXEL_SHAPES: Partial<Record<IconName, [number, number, number, number][]>> = {
   sword: [
     [7, 1, 2, 8],
-    [6, 3, 1, 1],
-    [9, 3, 1, 1],
-    [5, 9, 6, 2],
-    [7, 11, 2, 3],
-    [6, 14, 4, 1],
+    [6, 3, 1, 5],
+    [9, 3, 1, 5],
+    [4, 9, 8, 2],
+    [7, 11, 2, 4],
   ],
   book: [
-    [2, 2, 5, 1],
+    [3, 2, 10, 12],
     [2, 3, 1, 10],
-    [3, 3, 4, 9],
-    [9, 2, 5, 1],
-    [13, 3, 1, 10],
-    [9, 3, 4, 9],
-    [7, 12, 2, 2],
+    [5, 5, 6, 1],
+    [5, 8, 6, 1],
   ],
   headphones: [
     [4, 3, 8, 2],
-    [3, 5, 2, 3],
-    [11, 5, 2, 3],
-    [2, 8, 3, 5],
-    [11, 8, 3, 5],
-    [5, 11, 6, 2],
+    [3, 5, 2, 4],
+    [11, 5, 2, 4],
+    [2, 9, 3, 4],
+    [11, 9, 3, 4],
   ],
   chart: [
     [2, 13, 12, 1],
     [3, 9, 2, 4],
-    [7, 5, 2, 8],
-    [11, 1, 2, 12],
+    [7, 6, 2, 7],
+    [11, 3, 2, 10],
   ],
   medal: [
-    [5, 1, 2, 5],
-    [9, 1, 2, 5],
-    [5, 6, 6, 6],
-    [7, 8, 2, 2],
-    [6, 12, 1, 2],
-    [9, 12, 1, 2],
+    [5, 2, 2, 4],
+    [9, 2, 2, 4],
+    [5, 6, 6, 2],
+    [4, 8, 8, 4],
+    [6, 12, 4, 2],
   ],
   coin: [
-    // 外圈（描边式）
-    [6, 2, 4, 1],
-    [5, 3, 1, 1],
-    [10, 3, 1, 1],
-    [4, 4, 1, 8],
-    [11, 4, 1, 8],
-    [5, 12, 1, 1],
-    [10, 12, 1, 1],
-    [6, 13, 4, 1],
-    // 中间竖线
-    [7, 5, 2, 6],
+    [5, 2, 6, 2],
+    [3, 4, 10, 8],
+    [5, 12, 6, 2],
   ],
   flame: [
     [7, 1, 2, 2],
-    [6, 3, 4, 2],
-    [5, 5, 6, 2],
-    [4, 7, 8, 4],
-    [5, 11, 6, 2],
-    [6, 13, 4, 1],
-    // 内焰（挖空感）
-    [7, 8, 2, 4],
+    [6, 3, 4, 3],
+    [4, 6, 8, 5],
+    [5, 11, 6, 3],
+    [7, 14, 2, 1],
   ],
   speaker: [
     [2, 6, 3, 4],
-    [5, 4, 2, 8],
-    [7, 2, 1, 12],
-    [9, 5, 2, 1],
-    [9, 10, 2, 1],
-    [11, 3, 1, 2],
-    [11, 11, 1, 2],
-    [12, 6, 1, 4],
+    [5, 5, 2, 6],
+    [7, 3, 2, 10],
+    [11, 5, 1, 6],
+    [13, 4, 1, 8],
   ],
   trophy: [
-    [4, 2, 8, 2],
-    [3, 4, 2, 4],
-    [11, 4, 2, 4],
-    [5, 4, 6, 5],
-    [7, 9, 2, 3],
+    [4, 2, 8, 6],
+    [2, 3, 2, 3],
+    [12, 3, 2, 3],
+    [6, 8, 4, 2],
+    [7, 10, 2, 2],
     [5, 12, 6, 2],
-    [4, 14, 8, 1],
   ],
   lock: [
     [5, 2, 6, 2],
-    [4, 4, 2, 3],
-    [10, 4, 2, 3],
+    [5, 4, 2, 3],
+    [9, 4, 2, 3],
     [3, 7, 10, 7],
-    [7, 9, 2, 3],
   ],
   gift: [
     [2, 5, 12, 3],
     [3, 8, 10, 6],
-    [7, 5, 2, 9],
-    [4, 2, 3, 3],
-    [9, 2, 3, 3],
+    [7, 3, 2, 11],
+    [5, 2, 2, 3],
+    [9, 2, 2, 3],
   ],
   spark: [
-    [7, 1, 2, 4],
-    [7, 11, 2, 4],
-    [1, 7, 4, 2],
-    [11, 7, 4, 2],
-    [7, 7, 2, 2],
-    [4, 4, 1, 1],
-    [11, 11, 1, 1],
+    [7, 1, 2, 14],
+    [1, 7, 14, 2],
+    [5, 5, 6, 6],
   ],
   check: [
     [2, 8, 2, 2],
@@ -165,93 +219,92 @@ const SHAPES: Record<IconName, [number, number, number, number][]> = {
     [3, 11, 2, 2],
   ],
   warning: [
-    [7, 1, 2, 2],
-    [6, 3, 4, 2],
-    [5, 5, 6, 2],
-    [4, 7, 8, 4],
-    [3, 11, 10, 3],
-    [7, 6, 2, 4],
+    [7, 2, 2, 7],
+    [7, 11, 2, 2],
+    [2, 13, 12, 1],
+    [5, 5, 1, 8],
+    [10, 5, 1, 8],
   ],
   clock: [
-    [6, 1, 4, 1],
-    [5, 2, 1, 1],
-    [10, 2, 1, 1],
-    [3, 3, 1, 2],
-    [12, 3, 1, 2],
+    [5, 2, 6, 1],
+    [5, 13, 6, 1],
     [2, 5, 1, 6],
     [13, 5, 1, 6],
-    [3, 11, 1, 2],
-    [12, 11, 1, 2],
-    [5, 13, 1, 1],
-    [10, 13, 1, 1],
-    [6, 14, 4, 1],
-    [7, 4, 1, 5],
-    [8, 8, 3, 1],
+    [7, 4, 2, 5],
+    [9, 7, 3, 2],
   ],
   target: [
-    [6, 1, 4, 1],
-    [5, 2, 1, 1],
-    [10, 2, 1, 1],
-    [3, 3, 1, 2],
-    [12, 3, 1, 2],
-    [2, 5, 1, 6],
-    [13, 5, 1, 6],
-    [3, 11, 1, 2],
-    [12, 11, 1, 2],
-    [5, 13, 1, 1],
-    [10, 13, 1, 1],
-    [6, 14, 4, 1],
+    [4, 2, 8, 1],
+    [4, 13, 8, 1],
+    [2, 4, 1, 8],
+    [13, 4, 1, 8],
     [7, 7, 2, 2],
   ],
   'arrow-right': [
     [2, 7, 9, 2],
-    [9, 5, 2, 2],
+    [9, 5, 2, 6],
     [11, 7, 2, 2],
-    [9, 9, 2, 2],
   ],
   plus: [
-    [7, 2, 2, 12],
-    [2, 7, 12, 2],
-  ],
-  palette: [
-    [2, 2, 5, 5],
-    [9, 2, 5, 5],
-    [2, 9, 5, 5],
-    [9, 9, 5, 5],
-  ],
-  settings: [
-    [2, 3, 12, 2],
-    [5, 1, 2, 6],
-    [2, 10, 12, 2],
-    [9, 8, 2, 6],
+    [7, 3, 2, 10],
+    [3, 7, 10, 2],
   ],
   list: [
-    [2, 3, 3, 2],
-    [7, 3, 7, 2],
-    [2, 7, 3, 2],
-    [7, 7, 7, 2],
-    [2, 11, 3, 2],
-    [7, 11, 7, 2],
+    [2, 3, 2, 2],
+    [6, 3, 8, 2],
+    [2, 7, 2, 2],
+    [6, 7, 8, 2],
+    [2, 11, 2, 2],
+    [6, 11, 8, 2],
+  ],
+  palette: [
+    [5, 2, 6, 2],
+    [3, 4, 10, 8],
+    [5, 12, 5, 2],
+  ],
+  settings: [
+    [6, 1, 4, 2],
+    [6, 13, 4, 2],
+    [1, 6, 2, 4],
+    [13, 6, 2, 4],
+    [4, 4, 8, 8],
   ],
 }
 
-export function Icon({ name, size = 16, className = '', style, label }: IconProps) {
-  const shapes = SHAPES[name]
+export function Icon({ name, size = 18, className = '', style, label }: IconProps) {
+  const styleId = useUi((s) => s.styleId)
+  const pixelRects = styleId === 'pixel' ? PIXEL_SHAPES[name] : undefined
+
+  if (pixelRects) {
+    return (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 16 16"
+        shapeRendering="crispEdges"
+        className={`inline-block shrink-0 ${className}`}
+        style={style}
+        aria-hidden={label ? undefined : true}
+        aria-label={label}
+        role={label ? 'img' : undefined}
+      >
+        {pixelRects.map(([x, y, w, h], i) => (
+          <rect key={i} x={x} y={y} width={w} height={h} fill="currentColor" />
+        ))}
+      </svg>
+    )
+  }
+
+  const Component = PHOSPHOR_MAP[name]
   return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 16 16"
-      shapeRendering="crispEdges"
+    <Component
+      size={size}
+      weight="duotone"
       className={`inline-block shrink-0 ${className}`}
-      style={{ ...style, verticalAlign: '-0.15em' }}
-      role={label ? 'img' : undefined}
-      aria-label={label}
+      style={style}
       aria-hidden={label ? undefined : true}
-    >
-      {shapes.map(([x, y, w, h], i) => (
-        <rect key={i} x={x} y={y} width={w} height={h} fill="currentColor" />
-      ))}
-    </svg>
+      aria-label={label}
+      role={label ? 'img' : undefined}
+    />
   )
 }

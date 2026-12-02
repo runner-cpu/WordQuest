@@ -286,7 +286,7 @@ export function WordsPage() {
                     <div className="relative mx-auto w-full max-w-sm py-3">
                       {/* 中央虚线小径：关卡左右交错，像一条登山路线 */}
                       <div
-                        className="pointer-events-none absolute inset-y-6 left-1/2 -translate-x-1/2 border-l-2 border-dashed border-edge/60"
+                        className="wq-border-subtle pointer-events-none absolute inset-y-6 left-1/2 -translate-x-1/2 border-l-2 border-dashed"
                         aria-hidden
                       />
                       <ul className="relative space-y-3">
@@ -441,7 +441,7 @@ export function WordsPage() {
                 {group.items.map((r) => {
                   const open = openRoot === r.id
                   return (
-                    <li key={r.id} className="border-b border-edge/50 last:border-0">
+                    <li key={r.id} className="wq-border-subtle border-b last:border-0">
                       <button
                         className="flex w-full items-baseline gap-2 py-2 text-left text-px12"
                         onClick={() => setOpenRoot(open ? null : r.id)}

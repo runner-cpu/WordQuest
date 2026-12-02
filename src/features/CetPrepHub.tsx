@@ -64,7 +64,10 @@ export function CetPrepHub() {
         <h2 id="cet-prep-title" tabIndex={-1} className="text-px24 text-bright">四六级备考台</h2>
         <p className="readable mt-2 text-dim">背过的词，也要放进篇章和自己的表达里。</p>
       </div>
-      <div className="text-px12 text-dim">目标 {levelName(target)} · {profile?.examDate ?? '日期未设置'}<span className="mt-1 block">{dateInfo.label}</span></div>
+      <div className="text-right text-xs text-dim">
+        <div>目标 {levelName(target)} · {profile?.examDate ?? '日期未设置'}</div>
+        {profile?.examDate && <span className="mt-0.5 block">{dateInfo.label}</span>}
+      </div>
     </div>
     <p className="readable mt-4 text-dim">{cetPhaseAdvice(days)}</p>
     <div className="cet-levels" role="group" aria-label="专项练习级别">

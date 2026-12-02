@@ -1,3 +1,14 @@
+/* Self-hosted modern typography (100% offline PWA compatible) */
+@import '@fontsource/plus-jakarta-sans/400.css';
+@import '@fontsource/plus-jakarta-sans/500.css';
+@import '@fontsource/plus-jakarta-sans/600.css';
+@import '@fontsource/plus-jakarta-sans/700.css';
+@import '@fontsource/plus-jakarta-sans/800.css';
+@import '@fontsource/jetbrains-mono/400.css';
+@import '@fontsource/jetbrains-mono/500.css';
+@import '@fontsource/jetbrains-mono/600.css';
+@import '@fontsource/jetbrains-mono/700.css';
+
 /* Fusion Pixel Font — SIL OFL 1.1 (https://github.com/TakWolf/fusion-pixel-font)
    已按实际字符集子集化（pyftsubset），版权声明见 THIRD-PARTY-NOTICES.md */
 @font-face {
@@ -8,7 +19,6 @@
   src: url('./fonts/fusion-pixel.woff2') format('woff2');
 }
 
-/* 单词展示用同一套像素字（12px 比例版在长单词上可读性足够） */
 @font-face {
   font-family: 'Monocraft';
   font-style: normal;

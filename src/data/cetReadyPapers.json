@@ -5,7 +5,17 @@
     "revision": "60d3928fcf6ada00",
     "bytes": 45029,
     "audioBytes": 20225317,
-    "questionCount": 55
+    "questionCount": 55,
+    "setNo": 1
+  },
+  {
+    "sourceId": "cet6-202512-set2-nju",
+    "path": "exams/cet6-202512-2/paper.json",
+    "revision": "9472b6fbaef34039",
+    "bytes": 46176,
+    "audioBytes": 25163452,
+    "questionCount": 55,
+    "setNo": 2
   },
   {
     "sourceId": "cet6-202506-set1-nju",
@@ -13,7 +23,26 @@
     "revision": "16de6c3e17021d70",
     "bytes": 43605,
     "audioBytes": 18857236,
-    "questionCount": 55
+    "questionCount": 55,
+    "setNo": 1
+  },
+  {
+    "sourceId": "cet6-202506-set2-nju",
+    "path": "exams/cet6-202506-2/paper.json",
+    "revision": "0ae9a4f5633205a9",
+    "bytes": 41622,
+    "audioBytes": 18973052,
+    "questionCount": 55,
+    "setNo": 2
+  },
+  {
+    "sourceId": "cet6-202506-set3-nju",
+    "path": "exams/cet6-202506-3/paper.json",
+    "revision": "1e9371bf4e69c6c7",
+    "bytes": 41842,
+    "audioBytes": 18857236,
+    "questionCount": 55,
+    "setNo": 3
   },
   {
     "sourceId": "cet6-202412-set1-nju",
@@ -21,7 +50,26 @@
     "revision": "bdab81763d8a16dd",
     "bytes": 45653,
     "audioBytes": 14178683,
-    "questionCount": 55
+    "questionCount": 55,
+    "setNo": 1
+  },
+  {
+    "sourceId": "cet6-202412-set2-nju",
+    "path": "exams/cet6-202412-2/paper.json",
+    "revision": "ff3d7c8755d0c5c8",
+    "bytes": 44728,
+    "audioBytes": 12833063,
+    "questionCount": 55,
+    "setNo": 2
+  },
+  {
+    "sourceId": "cet6-202412-set3-nju",
+    "path": "exams/cet6-202412-3/paper.json",
+    "revision": "3ad5a4a1f61c7916",
+    "bytes": 45577,
+    "audioBytes": 14178683,
+    "questionCount": 55,
+    "setNo": 3
   },
   {
     "sourceId": "cet6-202406-set1-nju",
@@ -29,7 +77,26 @@
     "revision": "b8d8ad690252d502",
     "bytes": 46273,
     "audioBytes": 19814544,
-    "questionCount": 55
+    "questionCount": 55,
+    "setNo": 1
+  },
+  {
+    "sourceId": "cet6-202406-set2-nju",
+    "path": "exams/cet6-202406-2/paper.json",
+    "revision": "3f3e2f6ff6673c39",
+    "bytes": 45047,
+    "audioBytes": 18757877,
+    "questionCount": 55,
+    "setNo": 2
+  },
+  {
+    "sourceId": "cet6-202406-set3-nju",
+    "path": "exams/cet6-202406-3/paper.json",
+    "revision": "f6879c458dcc6489",
+    "bytes": 45852,
+    "audioBytes": 19814544,
+    "questionCount": 55,
+    "setNo": 3
   },
   {
     "sourceId": "cet4-202606-set1-nju",
@@ -37,7 +104,8 @@
     "revision": "4222c1c11c62fb7c",
     "bytes": 41003,
     "audioBytes": 17616834,
-    "questionCount": 55
+    "questionCount": 55,
+    "setNo": 1
   },
   {
     "sourceId": "cet4-202512-set1-nju",
@@ -45,7 +113,8 @@
     "revision": "77c9e0f3cf8b3b3a",
     "bytes": 43442,
     "audioBytes": 11563066,
-    "questionCount": 55
+    "questionCount": 55,
+    "setNo": 1
   },
   {
     "sourceId": "cet4-202506-set1-nju",
@@ -53,7 +122,26 @@
     "revision": "55095d27fd8e0046",
     "bytes": 40665,
     "audioBytes": 11337330,
-    "questionCount": 55
+    "questionCount": 55,
+    "setNo": 1
+  },
+  {
+    "sourceId": "cet4-202506-set2-nju",
+    "path": "exams/cet4-202506-2/paper.json",
+    "revision": "400534fc97a87758",
+    "bytes": 38935,
+    "audioBytes": 11414799,
+    "questionCount": 55,
+    "setNo": 2
+  },
+  {
+    "sourceId": "cet4-202506-set3-nju",
+    "path": "exams/cet4-202506-3/paper.json",
+    "revision": "f4b57758cb6bd184",
+    "bytes": 40639,
+    "audioBytes": 11337330,
+    "questionCount": 55,
+    "setNo": 3
   },
   {
     "sourceId": "cet4-202412-set1-nju",
@@ -61,7 +149,26 @@
     "revision": "08832b252e234814",
     "bytes": 40505,
     "audioBytes": 7025520,
-    "questionCount": 55
+    "questionCount": 55,
+    "setNo": 1
+  },
+  {
+    "sourceId": "cet4-202412-set2-nju",
+    "path": "exams/cet4-202412-2/paper.json",
+    "revision": "7cb645300f0a9407",
+    "bytes": 41061,
+    "audioBytes": 10819336,
+    "questionCount": 55,
+    "setNo": 2
+  },
+  {
+    "sourceId": "cet4-202412-set3-nju",
+    "path": "exams/cet4-202412-3/paper.json",
+    "revision": "818c1b375a679e18",
+    "bytes": 40953,
+    "audioBytes": 10819336,
+    "questionCount": 55,
+    "setNo": 3
   },
   {
     "sourceId": "cet4-202406-set1-nju",
@@ -69,7 +176,26 @@
     "revision": "d6cf2d3dcbfc2511",
     "bytes": 39978,
     "audioBytes": 22562096,
-    "questionCount": 55
+    "questionCount": 55,
+    "setNo": 1
+  },
+  {
+    "sourceId": "cet4-202406-set2-nju",
+    "path": "exams/cet4-202406-2/paper.json",
+    "revision": "94be1a73f2edc6b9",
+    "bytes": 40467,
+    "audioBytes": 22652772,
+    "questionCount": 55,
+    "setNo": 2
+  },
+  {
+    "sourceId": "cet4-202406-set3-nju",
+    "path": "exams/cet4-202406-3/paper.json",
+    "revision": "1993da212464bd5b",
+    "bytes": 39925,
+    "audioBytes": 22652772,
+    "questionCount": 55,
+    "setNo": 3
   },
   {
     "sourceId": "cet4-202312-set1-nju",
@@ -77,6 +203,7 @@
     "revision": "2410a6c18d20d79a",
     "bytes": 40843,
     "audioBytes": 24187048,
-    "questionCount": 55
+    "questionCount": 55,
+    "setNo": 1
   }
 ]

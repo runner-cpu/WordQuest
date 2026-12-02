@@ -30,6 +30,7 @@ test('optional date and self-described foundation yield a reasoned recommendatio
     return { examDate: profile.examDate, cetFoundation: profile.cetFoundation }
   })).toEqual({ examDate: later, cetFoundation: 'steady' })
   await page.reload()
+  await navigate(page, '今日')
   await expect(focus).toContainText('专项突破')
 })
 

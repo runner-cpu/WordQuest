@@ -54,8 +54,9 @@ export interface CetListeningGroup {
 export interface CetPaperAsset {
   path: string
   bytes: number
-  sha256: string
+  sha256?: string
   sourceUrl: string
+  bundled?: boolean
 }
 
 export interface CetReadyPaper {
@@ -65,6 +66,7 @@ export interface CetReadyPaper {
   level: 'cet4' | 'cet6'
   year: number
   month: 6 | 12
+  setNo?: 1 | 2 | 3
   provider: string
   sourceUrl: string
   checkedAt: string
@@ -85,4 +87,5 @@ export interface CetReadyPaperEntry {
   bytes: number
   audioBytes: number
   questionCount: number
+  setNo?: 1 | 2 | 3
 }

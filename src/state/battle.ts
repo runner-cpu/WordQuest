@@ -1,14 +1,24 @@
 import { create } from 'zustand'
 import type { Word } from '../types/model'
 
+export type BattleMode = 'standard' | 'spark' | 'blitz'
+
 interface BattleStore {
   reviews: Word[]
   news: Word[]
   pool: Word[]
-  /** 用户真实学过的词（含学习中），用于生成「眼熟」的干扰项 */
   knownWords: Word[]
+  mode: BattleMode
+  title?: string
   isOpen: boolean
-  open: (d: { reviews: Word[]; news: Word[]; pool: Word[]; knownWords?: Word[] }) => void
+  open: (data: {
+    reviews: Word[]
+    news: Word[]
+    pool: Word[]
+    knownWords?: Word[]
+    mode?: BattleMode
+    title?: string
+  }) => void
   close: () => void
 }
 
@@ -17,7 +27,27 @@ export const useBattle = create<BattleStore>((set) => ({
   news: [],
   pool: [],
   knownWords: [],
+  mode: 'standard',
+  title: undefined,
   isOpen: false,
-  open: (d) => set({ knownWords: [], ...d, isOpen: true }),
-  close: () => set({ isOpen: false, reviews: [], news: [], pool: [], knownWords: [] }),
+  open: (d) =>
+    set({
+      reviews: d.reviews,
+      news: d.news,
+      pool: d.pool,
+      knownWords: d.knownWords ?? [],
+      mode: d.mode ?? 'standard',
+      title: d.title,
+      isOpen: true,
+    }),
+  close: () =>
+    set({
+      isOpen: false,
+      reviews: [],
+      news: [],
+      pool: [],
+      knownWords: [],
+      mode: 'standard',
+      title: undefined,
+    }),
 }))

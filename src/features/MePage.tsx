@@ -156,7 +156,7 @@ export function MePage({
               (item.kind === 'theme' && profile?.ownedThemes?.includes(item.payload)) ||
               (item.kind === 'mascot' && profile?.ownedSkins?.includes(item.payload))
             return (
-              <li key={item.id} className="flex items-center gap-2 border-b border-edge/50 pb-2 last:border-0">
+              <li key={item.id} className="wq-border-subtle flex items-center gap-2 border-b pb-2 last:border-0">
                 <div className="min-w-0 flex-1">
                   <div className="text-px12 text-bright">{item.name}</div>
                   <div className="readable text-px12 text-dim">{item.desc}</div>

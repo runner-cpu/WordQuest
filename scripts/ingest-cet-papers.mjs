@@ -1,10 +1,10 @@
 /** Rebuild same-origin CET papers from the university's linked self-test pages.
  * Run: node --import tsx scripts/ingest-cet-papers.mjs
- * Existing downloads are reused; --refresh refetches the source pages.
+ * Existing downloads are reused; --refresh refetches HTML; --with-media downloads PDF/MP3 locally.
  */
 import { load } from 'cheerio'
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { CET_PAPER_SOURCES } from '../src/data/cetPaperSources.ts'
@@ -14,6 +14,7 @@ const raw = resolve(root, 'data/raw/cet-ingest')
 const publicRoot = resolve(root, 'public')
 await mkdir(raw, { recursive: true })
 const refresh = process.argv.includes('--refresh')
+const withMedia = process.argv.includes('--with-media')
 const corrections = JSON.parse(await readFile(resolve(root, 'scripts/cet-paper-corrections.json'), 'utf8')).papers
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const text = (element) => element.text().replace(/\r/g, '').replace(/[\t ]+/g, ' ').replace(/ *\n */g, '\n').trim()
@@ -37,6 +38,26 @@ async function fetchBytes(url, target, signature) {
   return bytes
 }
 
+async function resolveAsset(url, path, signature) {
+  const fullPath = resolve(publicRoot, path)
+  let exists = false
+  try {
+    const info = await stat(fullPath)
+    exists = info.isFile() && info.size > 0
+  } catch { exists = false }
+
+  if (exists || withMedia) {
+    const bytes = await fetchBytes(url, fullPath, signature)
+    return { path, bytes: bytes.length, sha256: sha(bytes), sourceUrl: url, bundled: true }
+  }
+
+  const head = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(30_000) })
+  assert(head.ok, `HEAD ${head.status}: ${url}`)
+  const len = Number(head.headers.get('content-length'))
+  assert(Number.isSafeInteger(len) && len > 0, `Missing Content-Length: ${url}`)
+  return { path, bytes: len, sourceUrl: url, bundled: false }
+}
+
 function question($, element, options) {
   const row = $(element)
   const number = Number(row.attr('data-no') || row.find('.qno').text().replace(/\D/g, ''))
@@ -45,6 +66,12 @@ function question($, element, options) {
   let prompt = inline(row.find('.stem'))
   if (!prompt && row.hasClass('mstmt')) prompt = inline(row.find('.qhead').clone().find('.qno').remove().end())
   return { number, prompt: prompt.replace(/\s*如下。$/, ''), options: options ?? own, answer, explanation: text(row.find('.explain')) || undefined }
+}
+
+function setNoOf(source) {
+  if (source.setNo === 2 || source.setNo === 3) return source.setNo
+  const m = source.id.match(/set([123])/i)
+  return m?.[1] === '2' ? 2 : m?.[1] === '3' ? 3 : 1
 }
 
 function parse(html, source) {
@@ -66,8 +93,6 @@ function parse(html, source) {
       group.questions.push(question($, element))
     }
   })
-  // Two source pages divide the total duration evenly, independent of question
-  // group lengths. Do not present those estimates as real segment boundaries.
   const durations = listening.map((g) => g.endSeconds - g.startSeconds)
   if (durations.length > 1 && durations.every(Number.isFinite) && Math.max(...durations) - Math.min(...durations) < 1) {
     listening.forEach((g, i) => { delete g.endSeconds; if (i) delete g.startSeconds })
@@ -76,9 +101,10 @@ function parse(html, source) {
   const paragraphs = $('#matching .para').toArray().map((element) => ({ key: inline($(element).find('.pkey')), text: inline($(element).clone().find('.pkey').remove().end()) }))
   const passage = $('#banked > .passage').clone()
   passage.find('mark.gap').each((_, element) => { $(element).replaceWith(` __${$(element).text().replace(/\D/g, '')}__ `) })
+  const setNo = setNoOf(source)
   const paper = {
-    schema: 1, sourceId: source.id, title: source.title.replace('真题资料', '真题'), level: source.level, year: source.year, month: source.month,
-    provider: source.provider, sourceUrl: source.sourceUrl, checkedAt: '2026-10-31',
+    schema: 1, sourceId: source.id, title: source.title.replace('真题资料', '真题'), level: source.level, year: source.year, month: source.month, setNo,
+    provider: source.provider, sourceUrl: source.sourceUrl, checkedAt: source.checkedAt || '2026-12-02',
     writing: { prompt: text($('#writing .subjective > .passage')), reference: text($('#writing .rubrictxt')) },
     translation: { prompt: text($('#translation .subjective > .passage')), reference: text($('#translation .rubrictxt')) },
     listening,
@@ -86,8 +112,6 @@ function parse(html, source) {
     matching: { paragraphs, questions: $('#matching .mstmt').toArray().map((element) => question($, element, paragraphs.map(({key}) => ({key,text:`段落 ${key}`})))) },
     careful: $('#careful .careful-passage').toArray().map((element) => ({ title: inline($(element).find('h3')), passage: text($(element).children('.passage')), questions: $(element).find('.q').toArray().map((q) => question($, q)) })),
   }
-  // The HTML importer on the source site lost some wrapped PDF lines. These
-  // transcriptions retain the linked PDF wording instead of inventing new text.
   const correction = corrections[source.id]
   if (correction?.matchingPrompts) {
     paper.matching.questions.forEach((q) => { q.prompt = correction.matchingPrompts[q.number] })
@@ -124,32 +148,30 @@ function parse(html, source) {
   const links = $('a[download]').toArray().map((element) => ({ text: inline($(element)), url: new URL($(element).attr('href'), source.sourceUrl).href }))
   const paperLink = links.find((link) => link.text.includes('真题 PDF'))
   const answersLink = links.find((link) => link.text.includes('答案解析 PDF'))
-  const audioLink = links.find((link) => link.text.includes('听力 MP3'))
+  const audioLink = links.find((link) => link.text.includes('听力 MP3') || link.url.endsWith('.mp3'))
   assert(paperLink && audioLink, `${source.id}: missing linked original / audio`)
   return { paper, links: { paper: paperLink.url, answers: answersLink?.url, audio: audioLink.url } }
 }
 
 const entries = []
-// All URLs were present in the university indexes; do not synthesize missing years.
-// The linked 2025-12 CET-6 answer file explicitly omits Q16–25. Keep its source
-// ID for existing archives, but do not advertise it as a complete ready paper.
 const sources = CET_PAPER_SOURCES.filter((source) => source.id.endsWith('-nju') && source.id !== 'cet6-202512-set1-nju')
 for (const source of sources) {
   const html = await fetchBytes(source.sourceUrl, resolve(raw, `${source.id}.html`), 'html')
   const { paper, links } = parse(html.toString('utf8'), source)
-  const folder = `exams/${source.level}-${source.year}${String(source.month).padStart(2, '0')}-1`
+  const setNo = setNoOf(source)
+  const folder = `exams/${source.level}-${source.year}${String(source.month).padStart(2, '0')}-${setNo}`
   paper.assets = {}
   for (const [kind, url] of Object.entries(links)) {
     if (!url) continue
     const path = `${folder}/${kind === 'audio' ? 'listening.mp3' : `${kind}.pdf`}`
-    const bytes = await fetchBytes(url, resolve(publicRoot, path), kind === 'audio' ? 'mp3' : 'pdf')
-    paper.assets[kind] = { path, bytes: bytes.length, sha256: sha(bytes), sourceUrl: url }
+    paper.assets[kind] = await resolveAsset(url, path, kind === 'audio' ? 'mp3' : 'pdf')
   }
   const bytes = Buffer.from(JSON.stringify(paper))
   const path = `${folder}/paper.json`
+  await mkdir(dirname(resolve(publicRoot, path)), { recursive: true })
   await writeFile(resolve(publicRoot, path), bytes)
-  entries.push({ sourceId: source.id, path, revision: sha(bytes).slice(0, 16), bytes: bytes.length, audioBytes: paper.assets.audio.bytes, questionCount: 55 })
-  console.log(`${source.id}: 55 questions; audio ${(paper.assets.audio.bytes / 1024 / 1024).toFixed(1)} MB`)
+  entries.push({ sourceId: source.id, path, revision: sha(bytes).slice(0, 16), bytes: bytes.length, audioBytes: paper.assets.audio.bytes, questionCount: 55, setNo })
+  console.log(`${source.id} (Set ${setNo}): 55 questions; audio ${(paper.assets.audio.bytes / 1024 / 1024).toFixed(1)} MB (${paper.assets.audio.bundled ? 'local' : 'stream'})`)
 }
 entries.sort((a, b) => b.sourceId.localeCompare(a.sourceId))
 await writeFile(resolve(root, 'src/data/cetReadyPapers.json'), `${JSON.stringify(entries, null, 2)}\n`)

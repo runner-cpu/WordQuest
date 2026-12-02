@@ -155,9 +155,6 @@ export function StatsPage() {
     ctx.font = '20px monospace'
     ctx.fillStyle = '#9494bf'
     ctx.fillText('LEARNING REPORT', W / 2, 136)
-    ctx.font = '18px "Microsoft YaHei", sans-serif'
-    ctx.fillStyle = '#ffe845'
-    ctx.fillText('本机数据 · 仅汇总当前浏览器保存的记录', W / 2, 170)
 
     const rows: [string, string][] = [
       ['词汇积累阶段', `${rank.rank.code} ${rank.rank.name}`],
@@ -166,7 +163,7 @@ export function StatsPage() {
       ['掌握词数', String(totals?.mastered ?? 0)],
       ['累计学习', String(totals?.learned ?? 0)],
       ['词汇练习正确率', `${Math.round((totals?.accuracy ?? 0) * 100)}%`],
-      ['连续有效天数', String(totals?.streakDays ?? 0)],
+      ['连续天数', String(profile?.streak ?? 0)],
       ['有效学习日', String(totals?.effectiveDays ?? 0)],
     ]
     ctx.textAlign = 'left'
@@ -239,15 +236,12 @@ export function StatsPage() {
         <SectionHead right={<LocalDataLabel />}>词卡学习报告</SectionHead>
         <p className="readable text-px12 text-dim">这里汇总所有词书的词卡练习与学习时长。词卡积累阶段、练习正确率和记忆估算用于安排复习；四六级听力、阅读、写作与翻译需分别训练和评估。</p>
       </Panel>
-      <Panel className="!p-0">
-        <div className="flex items-center justify-between gap-3 border-b-2 border-edge p-3"><h3 className="readable text-[16px] font-semibold text-bright">词卡累计</h3><LocalDataLabel /></div>
-        <div className="grid grid-cols-2 divide-x-2 divide-y-2 divide-edge md:grid-cols-4">
-          <Metric label="累计掌握" value={totals?.mastered ?? 0} tone="gold" />
-          <Metric label="待复习" value={totals?.due ?? 0} tone={(totals?.due ?? 0) > 0 ? 'fail' : 'bright'} />
-          <Metric label="词汇练习正确率" value={`${Math.round((totals?.accuracy ?? 0) * 100)}%`} tone="pass" />
-          <Metric label="连续有效天数" value={totals?.streakDays ?? 0} tone="bright" />
-        </div>
-      </Panel>
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        <Metric label="累计掌握" value={totals?.mastered ?? 0} tone="gold" />
+        <Metric label="待复习" value={totals?.due ?? 0} tone={(totals?.due ?? 0) > 0 ? 'fail' : 'bright'} />
+        <Metric label="词汇练习正确率" value={`${Math.round((totals?.accuracy ?? 0) * 100)}%`} tone="pass" />
+        <Metric label="连续有效天数" value={totals?.streakDays ?? 0} tone="bright" />
+      </div>
       <ProductionCoverage covered={totals.productionCovered} total={totals.learned} familiar={totals.familiar} />
 
       <Panel>
@@ -312,7 +306,7 @@ export function StatsPage() {
               { label: '词频待补全', value: totals?.weightDist.unknown ?? 0, color: 'var(--wq-dim)' },
             ]}
           />
-          {totals.weightDist.unknown > 0 && <p className="readable mt-3 text-dim">有 {totals.weightDist.unknown} 个已学词暂缺词频资料，下载对应词书后会自动补全。</p>}
+          {totals.weightDist.unknown > 0 && <p className="readable mt-3 text-sm text-dim">有 {totals.weightDist.unknown} 个已学词暂缺词频资料，下载对应词书后会自动补全。</p>}
         </Panel>
       </div>
 
@@ -320,10 +314,10 @@ export function StatsPage() {
         <SectionHead right="只统计当日 5 题以上的日子">正确率趋势</SectionHead>
         {totals && totals.accuracyTrend.length >= 2 ? (
           <>
-            <div className="h-28 w-full">
+            <div className="relative h-32 w-full">
               <svg viewBox="0 0 100 40" preserveAspectRatio="none" className="h-full w-full" role="img" aria-label="正确率趋势">
                 {[0, 20, 40].map((y) => (
-                  <line key={y} x1="0" y1={y} x2="100" y2={y} stroke="var(--wq-edge)" strokeWidth="0.2" />
+                  <line key={y} x1="0" y1={y} x2="100" y2={y} stroke="var(--wq-edge)" strokeWidth="0.3" opacity="0.6" />
                 ))}
                 <line
                   x1="0"
@@ -331,8 +325,9 @@ export function StatsPage() {
                   x2="100"
                   y2={accY(0.8)}
                   stroke="var(--wq-gold)"
-                  strokeWidth="0.3"
+                  strokeWidth="0.4"
                   strokeDasharray="2 2"
+                  opacity="0.7"
                 />
                 <path
                   d={totals.accuracyTrend
@@ -344,39 +339,52 @@ export function StatsPage() {
                     .join(' ')}
                   fill="none"
                   stroke="var(--wq-gold)"
-                  strokeWidth="0.6"
+                  strokeWidth="2"
                   vectorEffect="non-scaling-stroke"
                 />
+              </svg>
+              {/* 独立 HTML 圆点，避免 SVG 非等比拉伸产生扁椭圆畸变 */}
+              <div className="pointer-events-none absolute inset-0">
                 {totals.accuracyTrend.map((p, i) => {
                   const x = (i / Math.max(1, totals.accuracyTrend.length - 1)) * 100
-                  const y = accY(p.acc)
-                  return <circle key={p.date} cx={x} cy={y} r="0.8" fill="var(--wq-gold)" />
+                  const yPct = (accY(p.acc) / 40) * 100
+                  return (
+                    <span
+                      key={p.date}
+                      title={`${p.date}：${Math.round(p.acc * 100)}%`}
+                      className="pointer-events-auto absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-gold ring-2 ring-panel"
+                      style={{ left: `${x}%`, top: `${yPct}%` }}
+                    />
+                  )
                 })}
-              </svg>
+              </div>
             </div>
-            <div className="mt-1 flex justify-between text-px12 text-dim">
+            <div className="mt-1.5 flex justify-between font-mono text-xs text-dim">
               <span>{totals.accuracyTrend[0].date.slice(5)}</span>
               <span>纵轴 0–100% · 虚线 80%</span>
               <span>{totals.accuracyTrend[totals.accuracyTrend.length - 1].date.slice(5)}</span>
             </div>
-            <details className="readable mt-3 text-dim">
-              <summary className="min-h-11 cursor-pointer">查看逐日正确率数据</summary>
-              <ul>{totals.accuracyTrend.map(point => <li key={point.date}>{point.date}：{Math.round(point.acc * 100)}%</li>)}</ul>
+            <details className="readable mt-3 text-sm text-dim">
+              <summary className="min-h-10 cursor-pointer">查看逐日正确率数据</summary>
+              <ul className="mt-1 grid grid-cols-2 gap-1 sm:grid-cols-3">
+                {totals.accuracyTrend.map((point) => (
+                  <li key={point.date} className="font-mono text-xs">{point.date}：{Math.round(point.acc * 100)}%</li>
+                ))}
+              </ul>
             </details>
           </>
         ) : (
-          <p className="readable text-px12 text-dim">至少完成两天（每天 5 题以上）才能看到趋势。</p>
+          <p className="readable text-sm text-dim">至少完成两天（每天 5 题以上）才能看到趋势。</p>
         )}
       </Panel>
 
       <Panel>
         <SectionHead right="颜色越深，当日词卡练习越多">打卡热力图</SectionHead>
         <div className="overflow-x-auto pb-1" dir="rtl" tabIndex={0} role="region" aria-label="近半年词卡练习热力图">
-          <div className="grid w-max grid-flow-col grid-rows-7 gap-[3px]" dir="ltr">
+          <div className="grid w-max grid-flow-col grid-rows-7 gap-1" dir="ltr">
             {daily?.map(({ date, log }) => {
               const v = log ? log.newLearned + log.reviewsDone : 0
               const level = v === 0 ? 0 : v < 5 ? 1 : v < 15 ? 2 : v < 30 ? 3 : 4
-              // 用主题 pass 色做透明度梯度，任何主题（含浅色）下都协调
               const colors = [
                 'var(--wq-panel-2)',
                 'color-mix(in srgb, var(--wq-pass) 30%, var(--wq-panel))',
@@ -388,14 +396,14 @@ export function StatsPage() {
                 <div
                   key={date}
                   title={`${date}：${v} 词次`}
-                  className="h-3 w-3 border border-black"
+                  className="wq-border-subtle h-3.5 w-3.5 rounded-[3px] border"
                   style={{ background: colors[level] }}
                 />
               )
             })}
           </div>
         </div>
-        <details className="readable mt-3 text-dim">
+        <details className="readable mt-3 text-sm text-dim">
           <summary className="min-h-11 cursor-pointer py-2">查看近半年逐日学习记录</summary>
           <p className="my-2">同一词的重复复习计入词次；下表列出有词卡练习的日期。</p>
           <div className="max-h-72 overflow-auto" tabIndex={0} role="region" aria-label="逐日学习记录">
@@ -410,17 +418,17 @@ export function StatsPage() {
 
       <Panel>
         <SectionHead right="今天包含逾期词卡">未来 7 天复习量</SectionHead>
-        <div className="flex items-end justify-between gap-1">
+        <div className="flex items-end justify-between gap-2 pt-2">
           {totals?.forecast.map((n, i) => {
             const max = Math.max(1, ...(totals.forecast ?? [1]))
             return (
-              <div key={i} className="flex flex-1 flex-col items-center gap-1">
-                <span className="text-px12 text-dim tnum">{n}</span>
+              <div key={i} className="flex flex-1 flex-col items-center gap-1.5">
+                <span className="font-mono text-xs text-dim tnum">{n}</span>
                 <div
-                  className="w-full border-2 border-black"
-                  style={{ height: Math.max(4, (n / max) * 56), background: 'var(--wq-gold)' }}
+                  className="wq-control w-full"
+                  style={{ height: Math.max(6, (n / max) * 60), background: i === 0 ? 'var(--wq-gold)' : 'color-mix(in srgb, var(--wq-gold) 65%, var(--wq-panel-2))' }}
                 />
-                <span className="text-px12 text-dim">{i === 0 ? '今天' : `+${i}`}</span>
+                <span className="text-xs text-dim">{i === 0 ? '今天' : `+${i}`}</span>
               </div>
             )
           })}
@@ -471,10 +479,10 @@ export function StatsPage() {
                     title={`${hour}:00 至 ${hour + 1}:00 · ${n} 题${acc != null ? ` · 正确率 ${Math.round(acc * 100)}%` : ''}`}
                   >
                     <div
-                      className="w-full border border-black"
-                      style={{ height: Math.max(3, (n / maxN) * 76), background: color }}
+                      className="wq-control w-full"
+                      style={{ height: Math.max(4, (n / maxN) * 76), background: color }}
                     />
-                    <span className="text-px12 text-dim tnum">{hour}</span>
+                    <span className="font-mono text-xs text-dim tnum">{hour}</span>
                   </div>
                 )
               })}
@@ -482,7 +490,7 @@ export function StatsPage() {
             <p className="readable mt-2 text-px12 text-dim">
               颜色反映已有词卡作答的正确率。题型、词汇难度和样本量会影响结果，可结合自己的时间安排参考。
             </p>
-            <details className="readable mt-3 text-dim">
+            <details className="readable mt-3 text-sm text-dim">
               <summary className="min-h-11 cursor-pointer py-2">查看各时段题量与正确率</summary>
               <ul>{totals.hourly.map(({ hour, n, acc }) => <li key={hour} className="py-1">{hour}:00 至 {hour + 1}:00：{n} 题 · {acc === null ? '样本不足 10 题，暂不比较正确率' : `正确率 ${Math.round(acc * 100)}%`}</li>)}</ul>
             </details>
@@ -518,13 +526,23 @@ export function StatsPage() {
 }
 
 function ProductionCoverage({ covered, total, familiar }: { covered: number; total: number; familiar: number }) {
-  return <Panel>
-    <SectionHead right={`${covered}/${total} 词`}>产出练习覆盖</SectionHead>
-    <p className="readable mb-3 text-[16px] leading-relaxed text-dim">已学词中，{covered} 词至少准确完成过 1 次拼写或听写。选择题答对与接受的笔误不计入准确产出。</p>
-    <PixelBar value={covered} max={Math.max(1, total)} label="准确产出覆盖" />
-    <p className="readable mt-3 text-[16px] leading-relaxed text-dim">累计掌握需要同时满足：进入 FSRS 复习状态、计划间隔达到 {MASTERED_MIN_INTERVAL_DAYS} 天，并且至少准确完成过 1 次拼写或听写。仅有选择题记录不会计为掌握。</p>
-    {familiar > 0 && <p className="readable mt-2 text-[16px] leading-relaxed text-dim">已标记 {familiar} 个熟词并暂停安排。熟词自查不增加掌握数，原有练习记录保留。</p>}
-  </Panel>
+  return (
+    <Panel>
+      <SectionHead right={`${covered}/${total} 词`}>产出练习覆盖</SectionHead>
+      <p className="readable mb-3 text-sm leading-relaxed text-dim">
+        已学词中，{covered} 词至少准确完成过 1 次拼写或听写。选择题答对与接受的笔误不计入准确产出。
+      </p>
+      <PixelBar value={covered} max={Math.max(1, total)} label="准确产出覆盖" />
+      <p className="readable mt-3 text-sm leading-relaxed text-dim">
+        累计掌握需要同时满足：进入 FSRS 复习状态、计划间隔达到 {MASTERED_MIN_INTERVAL_DAYS} 天，并且至少准确完成过 1 次拼写或听写。仅有选择题记录不会计为掌握。
+      </p>
+      {familiar > 0 && (
+        <p className="readable mt-2 text-sm leading-relaxed text-dim">
+          已标记 {familiar} 个熟词并暂停安排。熟词自查不增加掌握数，原有练习记录保留。
+        </p>
+      )}
+    </Panel>
+  )
 }
 
 function Metric({
@@ -539,9 +557,9 @@ function Metric({
   const color =
     tone === 'gold' ? 'text-gold' : tone === 'pass' ? 'text-pass' : tone === 'fail' ? 'text-fail' : 'text-bright'
   return (
-    <div className="px-3 py-3">
+    <div className="pixel-frame bg-panel px-4 py-3.5">
       <div className={`text-px24 tnum ${color}`}>{value}</div>
-      <div className="text-px12 text-dim">{label}</div>
+      <div className="mt-1 text-xs font-medium text-dim">{label}</div>
     </div>
   )
 }
@@ -571,9 +589,9 @@ function MetricRow({
 
 function Mini({ label, value }: { label: string; value: number }) {
   return (
-    <div className="border-2 border-edge bg-panel-2 py-1 text-center">
-      <div className="text-px12 text-bright tnum">{value}</div>
-      <div className="text-px12 text-dim">{label}</div>
+    <div className="wq-surface py-2 text-center">
+      <div className="text-base font-bold text-bright tnum">{value}</div>
+      <div className="text-xs text-dim">{label}</div>
     </div>
   )
 }
@@ -583,7 +601,7 @@ function StackBar({ segments }: { segments: { label: string; value: number; colo
   const total = Math.max(1, segments.reduce((a, s) => a + s.value, 0))
   return (
     <div>
-      <div className="flex h-6 w-full overflow-hidden border-2 border-edge">
+      <div className="wq-pill flex h-3.5 w-full overflow-hidden bg-panel-2">
         {segments.map((s) => (
           <div
             key={s.label}
@@ -592,13 +610,13 @@ function StackBar({ segments }: { segments: { label: string; value: number; colo
           />
         ))}
       </div>
-      <ul className="mt-2 space-y-1">
+      <ul className="mt-3 space-y-1.5">
         {segments.map((s) => (
-          <li key={s.label} className="flex items-center gap-2 text-px12">
-            <span className="h-3 w-3 shrink-0 border border-black" style={{ background: s.color }} aria-hidden />
+          <li key={s.label} className="flex items-center gap-2 text-xs">
+            <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: s.color }} aria-hidden />
             <span className="min-w-0 flex-1 truncate text-dim">{s.label}</span>
-            <span className="text-bright tnum">{s.value}</span>
-            <span className="w-10 text-right text-dim tnum">{Math.round((s.value / total) * 100)}%</span>
+            <span className="font-semibold text-bright tnum">{s.value}</span>
+            <span className="w-10 text-right font-mono text-dim tnum">{Math.round((s.value / total) * 100)}%</span>
           </li>
         ))}
       </ul>

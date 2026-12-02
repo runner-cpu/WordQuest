@@ -2,10 +2,10 @@
 .listening-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
 .listening-levels, .listening-kinds { display: flex; gap: 8px; }
 .listening-levels .pixel-btn { min-width: 76px; min-height: 44px; }
-.listening-library .cet-paper-filter { margin-block: 20px 4px; }
-.listening-library .cet-paper-source-row { padding-block: 20px; }
-.listening-extra { border-block: 1px solid var(--wq-edge); }
-.listening-extra > summary { cursor: pointer; padding-block: 16px; min-height: 64px; }
+.listening-library .cet-paper-filter { margin-block: 16px 12px; }
+.listening-library .cet-paper-source-row { padding: 16px; }
+.listening-extra { border: var(--wq-border-w, 1px) solid var(--wq-edge); border-radius: var(--wq-radius-card, 16px); background: var(--wq-panel); padding-inline: 18px; }
+.listening-extra > summary { cursor: pointer; padding-block: 16px; min-height: 56px; font-weight: 600; }
 .listening-extra > summary > span + span { margin-left: 16px; font-size: 14px; }
 .listening-extra-body { padding: 4px 0 20px; }
 .listening-extra-body > p { margin-bottom: 16px; font-size: 16px; line-height: 1.75; }

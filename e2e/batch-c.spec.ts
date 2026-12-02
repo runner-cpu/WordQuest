@@ -59,7 +59,7 @@ test('original practice supports sentence loops, AB, speed and keyboard without 
 test('located CET group loops and stops when changing materials; unlocated group is explicit', async ({ page }) => {
   await enterApp(page)
   await navigate(page, '听力')
-  await page.getByRole('button', { name: /开始2025年6月四级.*听力/ }).click()
+  await page.getByRole('button', { name: /开始2025年6月四级.*第1套.*听力/ }).click()
   const player = page.getByLabel('本套真题听力播放器', { exact: true })
   const loop = page.getByRole('button', { name: '题组循环', exact: true })
   await expect(loop).toBeEnabled()
@@ -91,7 +91,7 @@ test('located CET group loops and stops when changing materials; unlocated group
 test('CET recording load timeout offers recovery and switching groups clears stale failures', async ({ page }) => {
   await enterApp(page)
   await navigate(page, '听力')
-  await page.getByRole('button', { name: /开始2025年6月四级.*听力/ }).click()
+  await page.getByRole('button', { name: /开始2025年6月四级.*第1套.*听力/ }).click()
   const player = page.getByLabel('本套真题听力播放器', { exact: true })
   await expect.poll(() => player.evaluate((a: HTMLAudioElement) => a.readyState >= 3)).toBe(true)
   await page.clock.install()

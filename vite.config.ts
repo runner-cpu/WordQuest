@@ -36,7 +36,7 @@ export default defineConfig({
             options: {
               cacheName: 'wq-cet-papers-v1',
               cacheableResponse: { statuses: [200] },
-              expiration: { maxEntries: 30, maxAgeSeconds: 60 * 60 * 24 * 365 },
+              expiration: { maxEntries: 60, maxAgeSeconds: 60 * 60 * 24 * 365 },
             },
           },
           {
